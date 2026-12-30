@@ -27,6 +27,7 @@ cryptsetup
 dosfstools
 e2fsprogs
 efibootmgr
+syslinux
 exfatprogs
 fuse3
 gptfdisk
