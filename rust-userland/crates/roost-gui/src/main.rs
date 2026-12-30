@@ -9,13 +9,14 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 slint::slint! {
+    #[edition = "1.19"]
     import { ScrollView } from "std-widgets.slint";
 
     component ToggleChoice inherits Rectangle {
         in property <string> label;
         in-out property <bool> checked: false;
         height: 34px;
-        background: #0b0e14;
+        background: rgb(11, 14, 20);
         border-width: 1px;
         border-color: #1f2735;
         HorizontalLayout {
@@ -26,11 +27,11 @@ slint::slint! {
                 height: 16px;
                 border-width: 1px;
                 border-color: root.checked ? #F5C400 : #1f2735;
-                background: root.checked ? #F5C400 : #0b0e14;
-                Text { text: root.checked ? "✓" : ""; color: #0b0e14; font-family: "JetBrains Mono"; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                background: root.checked ? #F5C400 : rgb(11, 14, 20);
+                Text { text: root.checked ? "✓" : ""; color: rgb(11, 14, 20); font-family: "JetBrains Mono"; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
             }
             Text { text: root.label; color: #e6edf3; font-family: "JetBrains Mono"; font-size: 13px; vertical-alignment: center; }
-            TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.checked = !root.checked; } }
+            TouchArea { horizontal-stretch: 1; vertical-stretch: 1; clicked => { root.checked = !root.checked; } }
         }
     }
 
@@ -39,7 +40,7 @@ slint::slint! {
         in-out property <bool> checked: false;
         callback changed(bool);
         height: 34px;
-        background: #0b0e14;
+        background: rgb(11, 14, 20);
         border-width: 1px;
         border-color: #1f2735;
         HorizontalLayout {
@@ -50,15 +51,13 @@ slint::slint! {
                 height: 16px;
                 border-width: 1px;
                 border-color: root.checked ? #F5C400 : #1f2735;
-                background: root.checked ? #F5C400 : #0b0e14;
-                Text { text: root.checked ? "✓" : ""; color: #0b0e14; font-family: "JetBrains Mono"; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                background: root.checked ? #F5C400 : rgb(11, 14, 20);
+                Text { text: root.checked ? "✓" : ""; color: rgb(11, 14, 20); font-family: "JetBrains Mono"; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
             }
             Text { text: root.label; color: #e6edf3; font-family: "JetBrains Mono"; font-size: 13px; vertical-alignment: center; }
             TouchArea {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
                 clicked => { root.checked = !root.checked; root.changed(root.checked); }
             }
         }
@@ -71,12 +70,12 @@ slint::slint! {
         callback clicked();
         height: 38px;
         min-width: 112px;
-        background: root.primary ? #F5C400 : #0b0e14;
+        background: root.primary ? #F5C400 : rgb(11, 14, 20);
         border-width: 1px;
         border-color: root.primary ? #F5C400 : #1f2735;
         Text {
             text: root.label;
-            color: root.primary ? #0b0e14 : #e6edf3;
+            color: root.primary ? rgb(11, 14, 20) : #e6edf3;
             font-family: "JetBrains Mono";
             font-size: 13px;
             horizontal-alignment: center;
@@ -98,7 +97,7 @@ slint::slint! {
         in property <int> selected;
         callback clicked(int);
         height: 40px;
-        background: root.page == root.selected ? #1f2735 : #0b0e14;
+        background: root.page == root.selected ? #1f2735 : rgb(11, 14, 20);
         border-width: root.page == root.selected ? 1px : 0px;
         border-color: #F5C400;
         Text { text: root.label; color: root.page == root.selected ? #F5C400 : #e6edf3; font-family: "JetBrains Mono"; font-size: 13px; vertical-alignment: center; horizontal-alignment: left; x: 12px; }
@@ -109,9 +108,7 @@ slint::slint! {
         title: "Roost — ConureOS";
         width: 900px;
         height: 660px;
-        min-width: 760px;
-        min-height: 560px;
-        background: #0b0e14;
+        background: rgb(11, 14, 20);
 
         in-out property <int> page: 0;
         in-out property <string> status: "Ready. Actions run only after you select them.";
@@ -136,7 +133,7 @@ slint::slint! {
             spacing: 12px;
             HorizontalLayout {
                 spacing: 14px;
-                Rectangle { width: 150px; height: 48px; background: #F5C400; Text { text: "ROOST"; color: #0b0e14; font-family: "JetBrains Mono"; font-size: 22px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                Rectangle { width: 150px; height: 48px; background: #F5C400; Text { text: "ROOST"; color: rgb(11, 14, 20); font-family: "JetBrains Mono"; font-size: 22px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
                 VerticalLayout {
                     spacing: 2px;
                     Text { text: "ConureOS control center"; color: #e6edf3; font-family: "JetBrains Mono"; font-size: 18px; }
@@ -190,21 +187,21 @@ slint::slint! {
                         ActionButton { label: "Run Diagnostics"; primary: true; clicked => { root.run_diagnostics(); } }
                         Rectangle {
                             vertical-stretch: 1;
-                            background: #0b0e14;
+                            background: rgb(11, 14, 20);
                             border-width: 1px;
                             border-color: #1f2735;
                             ScrollView {
                                 x: 1px; y: 1px;
                                 width: parent.width - 2px;
                                 height: parent.height - 2px;
-                                content-width: width;
+                                content-width: self.width;
                                 content-height: 620px;
                                 vertical-scrollbar-policy: always-off;
                                 horizontal-scrollbar-policy: always-off;
                                 Rectangle {
                                     width: parent.width;
                                     height: 620px;
-                                    background: #0b0e14;
+                                    background: rgb(11, 14, 20);
                                     Text { x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 20px; text: root.report; color: #e6edf3; font-family: "JetBrains Mono"; font-size: 12px; wrap: word-wrap; }
                                 }
                             }
