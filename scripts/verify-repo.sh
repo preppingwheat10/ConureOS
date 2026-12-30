@@ -38,6 +38,11 @@ for sf in "${SHELL_FILES[@]}"; do
     [[ -f "$sf" ]] || continue
     [[ "$sf" == *.py || "$sf" == *.pyc || "$sf" == *__pycache__* ]] && continue
     rel="${sf#"${REPO_ROOT}/"}"
+    # ELF executables may be staged here by build-rust; they are not shell scripts.
+    if [[ "$(od -An -N4 -tx1 "$sf" | tr -d ' \n')" == "7f454c46" ]]; then
+        ok "ELF binary skipped: ${rel}"
+        continue
+    fi
     if bash -n "$sf"; then
         ok "bash -n ${rel}"
     else
