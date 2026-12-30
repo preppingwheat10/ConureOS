@@ -32,7 +32,7 @@ jobs:
         run: |
           pacman-key --init
           pacman-key --populate archlinux
-          pacman -Syu --noconfirm archiso rust cargo base-devel squashfs-tools libisoburn jq zstd nftables git make
+          pacman -Syu --noconfirm --needed archiso rust cargo base-devel squashfs-tools libisoburn jq zstd nftables git make fontconfig pkgconf wayland
 
       - name: Checkout repository
         uses: actions/checkout@v4
