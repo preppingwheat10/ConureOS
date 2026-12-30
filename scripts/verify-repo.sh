@@ -39,7 +39,8 @@ for sf in "${SHELL_FILES[@]}"; do
     [[ "$sf" == *.py || "$sf" == *.pyc || "$sf" == *__pycache__* ]] && continue
     rel="${sf#"${REPO_ROOT}/"}"
     # ELF executables may be staged here by build-rust; they are not shell scripts.
-    if [[ "$(od -An -N4 -tx1 "$sf" | tr -d ' \n')" == "7f454c46" ]]; then
+    magic=""
+    if IFS= read -r -N 4 magic < "$sf" && [[ "$magic" == $'\x7fELF' ]]; then
         ok "ELF binary skipped: ${rel}"
         continue
     fi
@@ -61,7 +62,7 @@ for sf in "${SHELL_FILES[@]}"; do
 done
 
 # 2. Check for TODO / stub / placeholder markers in code & configs
-STUB_HITS="$(grep -rnE --exclude='verify-repo.sh' '(# TODO|// TODO|TODO:|FIXME:|unimplemented!\(|todo!\()' \
+STUB_HITS="$(grep -rnE --exclude='verify-repo.sh' --exclude-dir='target' '(# TODO|// TODO|TODO:|FIXME:|unimplemented!\(|todo!\()' \
     "${REPO_ROOT}/scripts" \
     "${REPO_ROOT}/archiso" \
     "${REPO_ROOT}/rust-userland" 2>/dev/null || true)"
@@ -77,7 +78,13 @@ python3 - "${REPO_ROOT}" <<'PY' || fail "TOML/JSON validation failed"
 import json, pathlib, sys, tomllib
 
 root = pathlib.Path(sys.argv[1])
-toml_files = sorted(root.rglob("*.toml"))
+def source_files(suffix):
+    return sorted(
+        path for path in root.rglob(f"*{suffix}")
+        if "target" not in path.relative_to(root).parts
+    )
+
+toml_files = source_files(".toml")
 if not toml_files:
     print("FAIL: No TOML files found", file=sys.stderr)
     sys.exit(1)
@@ -87,7 +94,7 @@ for tf in toml_files:
         tomllib.load(fh)
     print(f"OK:   TOML {tf.relative_to(root)}")
 
-for jf in sorted(root.rglob("*.json")):
+for jf in source_files(".json"):
     with jf.open("r", encoding="utf-8") as fh:
         json.load(fh)
     print(f"OK:   JSON {jf.relative_to(root)}")
