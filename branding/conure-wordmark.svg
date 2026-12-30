@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 96" width="560" height="96" role="img" aria-label="CONURE OS wordmark">
+  <title>CONURE OS Wordmark</title>
+  <rect width="560" height="96" fill="#0b0e14"/>
+  <!-- Embedded scaled angular Conure emblem -->
+  <g transform="translate(18,8) scale(0.3125)" fill="#F5C400" fill-rule="evenodd">
+    <path d="
+      M 178 44 L 204 54 L 234 62 L 242 82 L 230 116 L 220 94 L 204 86 L 196 90
+      L 210 100 L 194 114 L 178 134 L 158 156 L 124 182 L 84 206 L 22 238
+      L 58 196 L 32 204 L 76 168 L 108 144 L 132 118 L 146 92 L 140 72 L 120 62
+      L 142 54 L 128 38 L 156 44 L 148 26 L 176 42 Z
+      M 186 60 L 202 65 L 192 75 L 176 70 Z
+      M 164 108 L 142 134 L 104 164 L 122 140 L 148 114 Z
+    "/>
+    <path d="M 134 94 L 108 80 L 48 56 L 86 92 L 116 112 Z"/>
+    <path d="M 118 122 L 84 108 L 26 96 L 66 124 L 98 138 Z"/>
+    <path d="M 96 146 L 68 136 L 28 136 L 58 154 L 80 160 Z"/>
+  </g>
+  <!-- Crisp angular uppercase monospace wordmark -->
+  <text x="116" y="60"
+        fill="#e6edf3"
+        font-family="JetBrains Mono, IBM Plex Mono, DejaVu Sans Mono, monospace"
+        font-size="40"
+        font-weight="700"
+        letter-spacing="10">CONURE</text>
+  <text x="394" y="60"
+        fill="#F5C400"
+        font-family="JetBrains Mono, IBM Plex Mono, DejaVu Sans Mono, monospace"
+        font-size="40"
+        font-weight="700"
+        letter-spacing="10">OS</text>
+  <!-- Hairline angular baseline rule -->
+  <rect x="116" y="72" width="388" height="2" fill="#1f2735"/>
+  <rect x="116" y="72" width="118" height="2" fill="#F5C400"/>
+</svg>

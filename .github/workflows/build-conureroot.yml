@@ -1,0 +1,83 @@
+name: Build ConureOS Plume root image
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      ala_date:
+        description: "Optional Arch Linux Archive snapshot date (YYYY/MM/DD)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-conureroot:
+    name: Verify and build ConureOS Plume ISO
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify Phase 0 files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in LICENSE TRADEMARKS.md AUTHORS CREDITS archiso/airootfs/etc/os-release; do
+            test -s "$file" || { echo "Missing or empty Phase 0 file: $file" >&2; exit 1; }
+            echo "Verified $file"
+          done
+
+      - name: Initialize Arch keyring and install build dependencies
+        shell: bash
+        env:
+          ALA_DATE: ${{ inputs.ala_date }}
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate archlinux
+          if [[ -n "${ALA_DATE:-}" ]]; then
+            [[ "$ALA_DATE" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || {
+              echo "ala_date must use YYYY/MM/DD" >&2
+              exit 1
+            }
+            printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' "$ALA_DATE" > /etc/pacman.d/mirrorlist
+          fi
+          pacman -Syu --noconfirm --needed archiso rust cargo base-devel squashfs-tools libisoburn jq zstd nftables git make sudo fontconfig pkgconf wayland
+
+      - name: Run repository checks
+        run: make check
+
+      - name: Run branding checks
+        run: make check-branding
+
+      - name: Build Rust userland
+        run: make build-rust
+
+      - name: Build ISO
+        run: sudo make build-iso
+
+      - name: Verify ISO and SHA-256 checksum
+        run: make verify-iso
+
+      # Hook/stub: attach an idle desktop VM RSS measurement gate when that runner is available.
+      # Acceptance targets: Plume < 550 MiB; Feather < 650-750 MiB.
+      - name: Idle RAM budget gate (hook/stub)
+        run: |
+          echo "RAM measurement hook pending a booted idle VM runner. Targets: Plume < 550 MiB; Feather < 650-750 MiB."
+
+      - name: Upload verified ISO and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConureOS-0.1-Plume-x86_64
+          path: |
+            ./out/ConureOS-0.1-Plume-x86_64.iso
+            ./out/ConureOS-0.1-Plume-x86_64.iso.sha256
+          if-no-files-found: error
+          retention-days: 30

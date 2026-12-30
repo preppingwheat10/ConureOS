@@ -1,0 +1,6 @@
+# ConureOS wingman — udev hotplug quirk watcher
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bDeviceClass}=="03", RUN+="/usr/local/bin/wingman usb-hid %S%p"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bDeviceClass}=="01", RUN+="/usr/local/bin/wingman usb-audio %S%p"
+ACTION=="add", SUBSYSTEM=="thunderbolt", ENV{DEVTYPE}=="thunderbolt_device", RUN+="/usr/local/bin/wingman thunderbolt %S%p"
+ACTION=="change", SUBSYSTEM=="drm", HOTPLUG=="1", RUN+="/usr/local/bin/wingman drm-hotplug %k"
+ACTION=="change", SUBSYSTEM=="power_supply", RUN+="/usr/local/bin/wingman power %k"

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ConureOS angular conure emblem">
+  <title>ConureOS Emblem</title>
+  <!-- Single-color (#F5C400) sharp angular Conure side-profile silhouette with negative-space planes -->
+  <g fill="#F5C400" fill-rule="evenodd">
+    <!-- Head, hooked beak, negative-space eye, throat, breast, and long tapered tail plume -->
+    <path d="
+      M 178 44
+      L 204 54
+      L 234 62
+      L 242 82
+      L 230 116
+      L 220 94
+      L 204 86
+      L 196 90
+      L 210 100
+      L 194 114
+      L 178 134
+      L 158 156
+      L 124 182
+      L 84 206
+      L 22 238
+      L 58 196
+      L 32 204
+      L 76 168
+      L 108 144
+      L 132 118
+      L 146 92
+      L 140 72
+      L 120 62
+      L 142 54
+      L 128 38
+      L 156 44
+      L 148 26
+      L 176 42
+      Z
+      M 186 60
+      L 202 65
+      L 192 75
+      L 176 70
+      Z
+      M 164 108
+      L 142 134
+      L 104 164
+      L 122 140
+      L 148 114
+      Z
+    "/>
+    <!-- Detached swept upper wing blade (sharp negative-space separation) -->
+    <path d="
+      M 134 94
+      L 108 80
+      L 48 56
+      L 86 92
+      L 116 112
+      Z
+    "/>
+    <!-- Detached mid wing feather slash -->
+    <path d="
+      M 118 122
+      L 84 108
+      L 26 96
+      L 66 124
+      L 98 138
+      Z
+    "/>
+    <!-- Detached lower wing feather accent -->
+    <path d="
+      M 96 146
+      L 68 136
+      L 28 136
+      L 58 154
+      L 80 160
+      Z
+    "/>
+  </g>
+</svg>

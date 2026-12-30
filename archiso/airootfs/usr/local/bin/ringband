@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS ringband — UUID trust pinning for ConureNest/
+# Prevents accidental or malicious workspace swap across drives.
+# Honors unleash override: unleash off ringband
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+PIN_FILE="${NEST_DIR}/config/ringband.uuid"
+QUIET=0
+
+usage() {
+    cat <<'EOF'
+Usage: ringband <pin|verify|repin|status|reset> [--nest-dir <path>] [--quiet] [-h|--help]
+EOF
+}
+
+ACTION="${1:-status}"
+shift || true
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --nest-dir)
+            NEST_DIR="${2:-}"
+            PIN_FILE="${NEST_DIR}/config/ringband.uuid"
+            shift 2
+            ;;
+        --quiet)
+            QUIET=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+log() {
+    [[ "${QUIET}" -eq 0 ]] && echo "$@" || true
+}
+
+detect_uuid() {
+    local src uuid
+    if command -v findmnt >/dev/null 2>&1; then
+        src="$(findmnt -n -o SOURCE --target "${NEST_DIR}" 2>/dev/null || true)"
+        if [[ -n "${src}" && -b "${src}" ]] && command -v blkid >/dev/null 2>&1; then
+            uuid="$(blkid -s UUID -o value "${src}" 2>/dev/null || true)"
+            if [[ -n "${uuid}" ]]; then
+                echo "${uuid}"
+                return 0
+            fi
+        fi
+    fi
+    if [[ -r /run/conure-nest.json ]] && command -v jq >/dev/null 2>&1; then
+        uuid="$(jq -r '.uuid // empty' /run/conure-nest.json 2>/dev/null || true)"
+        if [[ -n "${uuid}" ]]; then
+            echo "${uuid}"
+            return 0
+        fi
+    fi
+    echo "directory-local"
+}
+
+is_unleashed_off() {
+    if command -v unleash >/dev/null 2>&1; then
+        ! unleash is-enabled ringband >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+case "${ACTION}" in
+    pin|repin)
+        mkdir -p "$(dirname "${PIN_FILE}")"
+        CUR_UUID="$(detect_uuid)"
+        if [[ "${ACTION}" == "pin" && -f "${PIN_FILE}" ]]; then
+            log "ringband: already pinned ($(cat "${PIN_FILE}")). Use 'ringband repin' to update."
+            exit 0
+        fi
+        printf '%s\n' "${CUR_UUID}" > "${PIN_FILE}"
+        chmod 0644 "${PIN_FILE}"
+        log "ringband: pinned ${NEST_DIR} to UUID '${CUR_UUID}'"
+        ;;
+    verify)
+        if is_unleashed_off; then
+            log "ringband: bypassed via unleash override."
+            exit 0
+        fi
+        if [[ ! -f "${PIN_FILE}" ]]; then
+            log "ringband: no pin file at ${PIN_FILE}; treating as first-boot unpinned."
+            exit 0
+        fi
+        PINNED="$(head -n1 "${PIN_FILE}" | tr -d '[:space:]')"
+        CUR_UUID="$(detect_uuid)"
+        if [[ "${PINNED}" == "${CUR_UUID}" ]]; then
+            log "ringband: VERIFIED (${CUR_UUID})"
+            exit 0
+        fi
+        echo "ERROR: ringband UUID mismatch! pinned='${PINNED}', detected='${CUR_UUID}'." >&2
+        echo "       If you moved ConureNest intentionally, run: sudo ringband repin" >&2
+        echo "       Or bypass temporarily with: sudo unleash off ringband" >&2
+        exit 3
+        ;;
+    status)
+        if is_unleashed_off; then
+            echo "ringband: DISABLED (via unleash)"
+        elif [[ -f "${PIN_FILE}" ]]; then
+            echo "ringband: ACTIVE | pinned=$(head -n1 "${PIN_FILE}") | current=$(detect_uuid)"
+        else
+            echo "ringband: UNPINNED | current=$(detect_uuid)"
+        fi
+        ;;
+    reset)
+        rm -f "${PIN_FILE}"
+        log "ringband: removed pin file ${PIN_FILE}"
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown action '${ACTION}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

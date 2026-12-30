@@ -1,0 +1,15 @@
+[Unit]
+Description=ConureOS perchguard Default-Deny nftables Firewall
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash -c 'if /usr/local/bin/unleash is-enabled perchguard >/dev/null 2>&1; then exec /usr/sbin/nft -f /etc/nftables.d/perchguard.nft; else echo "perchguard bypassed via unleash"; fi'
+ExecReload=/usr/bin/bash -c 'if /usr/local/bin/unleash is-enabled perchguard >/dev/null 2>&1; then exec /usr/sbin/nft -f /etc/nftables.d/perchguard.nft; else /usr/sbin/nft delete table inet perchguard 2>/dev/null || true; /usr/sbin/nft delete table ip perchguard_nat 2>/dev/null || true; fi'
+ExecStop=/usr/bin/bash -c '/usr/sbin/nft delete table inet perchguard 2>/dev/null || true; /usr/sbin/nft delete table ip perchguard_nat 2>/dev/null || true'
+
+[Install]
+WantedBy=sysinit.target

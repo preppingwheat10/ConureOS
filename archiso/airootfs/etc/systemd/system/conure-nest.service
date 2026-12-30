@@ -1,0 +1,17 @@
+[Unit]
+Description=ConureOS Persistent ConureNest Workspace Mount & Verification
+Documentation=file:///etc/conureos/profile.def
+After=local-fs.target systemd-udev-settle.service
+Wants=local-fs.target
+Before=display-manager.service getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/nestkeeper mount --verify-ringband
+ExecReload=/usr/local/bin/nestkeeper verify
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

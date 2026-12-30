@@ -1,0 +1,16 @@
+arch-install-scripts
+base
+btrfs-progs
+coreutils
+dosfstools
+e2fsprogs
+findutils
+grep
+gzip
+iproute2
+pacman
+sed
+systemd
+tar
+util-linux
+zstd

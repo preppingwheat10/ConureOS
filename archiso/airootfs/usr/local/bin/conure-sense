@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS conure-sense — System, kernel, hardware, memory, ConureNest & security probe
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+NEST_STATE="${CONURE_NEST_STATE:-/run/conure-nest.json}"
+BUDGET_MIB=1024
+MODE="text"
+
+usage() {
+    cat <<'EOF'
+Usage: conure-sense [--json | --short] [-h|--help]
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --json)
+            MODE="json"
+            shift
+            ;;
+        --short)
+            MODE="short"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+ARCH="$(uname -m)"
+KERNEL="$(uname -r)"
+MEM_TOTAL_KIB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+MEM_AVAIL_KIB="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+MEM_USED_MIB=$(( (MEM_TOTAL_KIB - MEM_AVAIL_KIB) / 1024 ))
+MEM_TOTAL_MIB=$(( MEM_TOTAL_KIB / 1024 ))
+
+RAM_STATUS="ok"
+if (( MEM_USED_MIB >= BUDGET_MIB )); then
+    RAM_STATUS="over_budget"
+elif (( MEM_USED_MIB >= 850 )); then
+    RAM_STATUS="warn"
+fi
+
+check_mod() {
+    local mod="$1"
+    if [[ -d "/sys/module/${mod}" ]]; then
+        echo "loaded"
+    elif modinfo "${mod}" >/dev/null 2>&1; then
+        echo "available"
+    else
+        echo "missing"
+    fi
+}
+
+NTSYNC_STATE="$(check_mod ntsync)"
+BINDER_STATE="$(check_mod binder_linux)"
+
+CPU_VENDOR="unknown"
+if [[ -r /proc/cpuinfo ]]; then
+    if grep -q 'AuthenticAMD' /proc/cpuinfo; then
+        CPU_VENDOR="amd"
+    elif grep -q 'GenuineIntel' /proc/cpuinfo; then
+        CPU_VENDOR="intel"
+    elif [[ "${ARCH}" == "aarch64" ]]; then
+        CPU_VENDOR="arm"
+    fi
+fi
+
+NEST_MOUNTED="no"
+if mountpoint -q "${NEST_DIR}" 2>/dev/null || [[ -d "${NEST_DIR}/apps" ]]; then
+    NEST_MOUNTED="yes"
+fi
+
+RINGBAND_STATUS="unknown"
+if command -v ringband >/dev/null 2>&1; then
+    if ringband verify --quiet >/dev/null 2>&1; then
+        RINGBAND_STATUS="pinned_ok"
+    else
+        RINGBAND_STATUS="unverified"
+    fi
+fi
+
+WAYDROID_NET="absent"
+if [[ -d /sys/class/net/waydroid0 ]]; then
+    WAYDROID_NET="up"
+fi
+
+PIPEWIRE_STATUS="inactive"
+if command -v pw-cli >/dev/null 2>&1 && pw-cli info 0 >/dev/null 2>&1; then
+    PIPEWIRE_STATUS="active"
+elif pgrep -x pipewire >/dev/null 2>&1; then
+    PIPEWIRE_STATUS="running"
+fi
+
+UNLEASH_OVERRIDES="none"
+if [[ -r /etc/conureos/unleash.state ]]; then
+    ov="$(grep -E '=off$' /etc/conureos/unleash.state 2>/dev/null | cut -d= -f1 | paste -sd, - || true)"
+    if [[ -n "${ov}" ]]; then
+        UNLEASH_OVERRIDES="${ov}"
+    fi
+fi
+
+case "${MODE}" in
+    short)
+        echo "ConureOS ${ARCH} | RAM ${MEM_USED_MIB}/${MEM_TOTAL_MIB} MiB (${RAM_STATUS}) | nest:${NEST_MOUNTED} | ntsync:${NTSYNC_STATE} | binder:${BINDER_STATE} | overrides:${UNLEASH_OVERRIDES}"
+        ;;
+    json)
+        jq -n \
+            --arg arch "${ARCH}" \
+            --arg kernel "${KERNEL}" \
+            --arg cpu_vendor "${CPU_VENDOR}" \
+            --argjson mem_used_mib "${MEM_USED_MIB}" \
+            --argjson mem_total_mib "${MEM_TOTAL_MIB}" \
+            --argjson budget_mib "${BUDGET_MIB}" \
+            --arg ram_status "${RAM_STATUS}" \
+            --arg ntsync "${NTSYNC_STATE}" \
+            --arg binder "${BINDER_STATE}" \
+            --arg nest_mounted "${NEST_MOUNTED}" \
+            --arg nest_dir "${NEST_DIR}" \
+            --arg nest_state_file "${NEST_STATE}" \
+            --arg ringband "${RINGBAND_STATUS}" \
+            --arg pipewire "${PIPEWIRE_STATUS}" \
+            --arg waydroid0 "${WAYDROID_NET}" \
+            --arg unleash_overrides "${UNLEASH_OVERRIDES}" \
+            '{
+                os: "ConureOS v0.1 Plume",
+                arch: $arch,
+                kernel: $kernel,
+                cpu_vendor: $cpu_vendor,
+                memory: {used_mib: $mem_used_mib, total_mib: $mem_total_mib, budget_mib: $budget_mib, status: $ram_status},
+                modules: {ntsync: $ntsync, binder_linux: $binder},
+                nest: {dir: $nest_dir, mounted: ($nest_mounted == "yes"), state_file: $nest_state_file, ringband: $ringband},
+                runtime: {pipewire: $pipewire, waydroid0: $waydroid0},
+                security: {unleash_overrides: $unleash_overrides}
+            }'
+        ;;
+    text)
+        cat <<EOF
+=== ConureOS v0.1 "Plume" — System Probe (conure-sense) ===
+Architecture     : ${ARCH} (CPU vendor: ${CPU_VENDOR})
+Kernel           : ${KERNEL}
+Idle RAM Usage   : ${MEM_USED_MIB} MiB / ${MEM_TOTAL_MIB} MiB (budget < ${BUDGET_MIB} MiB -> ${RAM_STATUS})
+Kernel Modules   : ntsync=${NTSYNC_STATE}, binder_linux=${BINDER_STATE}
+ConureNest       : mounted=${NEST_MOUNTED} (${NEST_DIR}) | ringband=${RINGBAND_STATUS}
+PipeWire Audio   : ${PIPEWIRE_STATUS}
+Waydroid Bridge  : waydroid0=${WAYDROID_NET}
+Security Overrides: ${UNLEASH_OVERRIDES}
+EOF
+        ;;
+esac

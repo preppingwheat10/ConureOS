@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS perch-sync — Persistent ConureNest state synchronizer
+# Syncs Flatpak inventory, payload catalog (via plumage or jq fallback),
+# Canopy metadata, and flushes filesystem buffers cleanly.
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+NEST_STATE="${CONURE_NEST_STATE:-/run/conure-nest.json}"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: perch-sync [--nest-dir <path>] [--dry-run] [-h|--help]
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --nest-dir)
+            NEST_DIR="${2:-}"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ ! -d "${NEST_DIR}" ]]; then
+    echo "WARN: ConureNest directory '${NEST_DIR}' not mounted; skipping sync." >&2
+    exit 0
+fi
+
+REQUIRED_DIRS=(
+    "${NEST_DIR}/apps/flatpak"
+    "${NEST_DIR}/apps/payloads"
+    "${NEST_DIR}/canopy/bottles"
+    "${NEST_DIR}/canopy/waydroid"
+    "${NEST_DIR}/canopy/darling"
+    "${NEST_DIR}/config"
+    "${NEST_DIR}/home"
+    "${NEST_DIR}/molt-meta"
+    "${NEST_DIR}/projects"
+)
+
+for d in "${REQUIRED_DIRS[@]}"; do
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] mkdir -p ${d}"
+    else
+        mkdir -p "${d}"
+    fi
+done
+
+FLATPAK_LIST="${NEST_DIR}/apps/flatpak.list"
+STATE_JSON="${NEST_DIR}/apps/state.json"
+TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+# Update Flatpak inventory if flatpak CLI is present
+if command -v flatpak >/dev/null 2>&1; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] FLATPAK_USER_DIR=${NEST_DIR}/apps/flatpak flatpak list --user --app --columns=application > ${FLATPAK_LIST}"
+    else
+        FLATPAK_USER_DIR="${NEST_DIR}/apps/flatpak" flatpak list --user --app --columns=application 2>/dev/null | sort -u > "${FLATPAK_LIST}.tmp" || true
+        mv -f "${FLATPAK_LIST}.tmp" "${FLATPAK_LIST}"
+    fi
+else
+    if [[ "${DRY_RUN}" -eq 0 && ! -f "${FLATPAK_LIST}" ]]; then
+        : > "${FLATPAK_LIST}"
+    fi
+fi
+
+# Refresh apps/state.json using plumage if installed, otherwise jq
+if command -v plumage >/dev/null 2>&1; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] plumage scan --nest-dir ${NEST_DIR}"
+    else
+        plumage scan --nest-dir "${NEST_DIR}" >/dev/null
+    fi
+elif command -v jq >/dev/null 2>&1; then
+    PAYLOAD_JSON="$(find "${NEST_DIR}/apps/payloads" -maxdepth 2 -type f -printf '%f\n' 2>/dev/null | sort | jq -R . | jq -s .)"
+    FP_JSON="$(jq -R 'select(length > 0)' "${FLATPAK_LIST}" 2>/dev/null | jq -s .)"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] write ${STATE_JSON}"
+    else
+        jq -n \
+            --arg updated_at "${TS}" \
+            --arg nest_dir "${NEST_DIR}" \
+            --argjson payloads "${PAYLOAD_JSON:-[]}" \
+            --argjson flatpaks "${FP_JSON:-[]}" \
+            '{schema:1, updated_at:$updated_at, nest_dir:$nest_dir, payloads:$payloads, flatpaks:$flatpaks}' \
+            > "${STATE_JSON}.tmp"
+        mv -f "${STATE_JSON}.tmp" "${STATE_JSON}"
+    fi
+fi
+
+# Refresh profile.override backup copy
+if [[ -f "${NEST_DIR}/config/profile.override" ]]; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] backup profile.override"
+    else
+        cp -a "${NEST_DIR}/config/profile.override" "${NEST_DIR}/config/profile.override.bak"
+    fi
+fi
+
+# Record sync timestamp in runtime JSON if present
+if [[ -f "${NEST_STATE}" && "${DRY_RUN}" -eq 0 ]] && command -v jq >/dev/null 2>&1; then
+    jq --arg ts "${TS}" '.last_sync = $ts' "${NEST_STATE}" > "${NEST_STATE}.tmp" && mv -f "${NEST_STATE}.tmp" "${NEST_STATE}"
+fi
+
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+    sync
+    echo "perch-sync: synchronized ConureNest at ${NEST_DIR} (${TS})"
+else
+    echo "perch-sync: dry-run completed."
+fi

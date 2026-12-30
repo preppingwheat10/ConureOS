@@ -1,0 +1,7 @@
+# ConureOS declarative workspace manifest example
+# Copy to /mnt/nest/config/nest.toml or generate with: nest-sync export
+flatpaks = []
+canopy = { waydroid = false, wine = false, darling = false }
+perchguard_ports = []
+unleash_overrides = []
+sway_scale = "1"

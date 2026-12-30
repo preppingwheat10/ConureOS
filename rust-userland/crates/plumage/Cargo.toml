@@ -1,0 +1,10 @@
+[package]
+name = "plumage"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "ConureOS application catalog manager for Flatpak & portable payloads"
+
+[dependencies]
+conure-hal = { path = "../conure-hal" }

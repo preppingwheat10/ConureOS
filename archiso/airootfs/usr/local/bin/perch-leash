@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS perch-leash — Per-app network killswitch & timed dev server mode
+# - offline <cmd...>              : Runs app in bwrap --unshare-net (global firewall untouched)
+# - dev-open [port...] --for <dur>: Temporarily opens nftables ports via systemd-run auto-close timer
+# - close [port...]               : Closes temporary dev ports immediately
+# - status                        : Shows active temporary dev ports and remaining time
+
+STATE_DIR="${PERCH_LEASH_STATE_DIR:-/run/conure-perch-leash}"
+DEFAULT_PORTS=(3000 5173 8080)
+DEFAULT_FOR="2h"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage:
+  perch-leash offline <command...>
+  perch-leash dev-open [port...] [--for <duration>] [--dry-run]
+  perch-leash close [port...]
+  perch-leash status
+
+Defaults: ports = 3000 5173 8080, --for = 2h
+EOF
+}
+
+parse_duration_secs() {
+    local d="$1"
+    if [[ "${d}" =~ ^([0-9]+)s$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+    elif [[ "${d}" =~ ^([0-9]+)m$ ]]; then
+        echo $(( BASH_REMATCH[1] * 60 ))
+    elif [[ "${d}" =~ ^([0-9]+)h$ ]]; then
+        echo $(( BASH_REMATCH[1] * 3600 ))
+    elif [[ "${d}" =~ ^([0-9]+)$ ]]; then
+        echo "${d}"
+    else
+        echo "0"
+    fi
+}
+
+close_port() {
+    local port="$1"
+    if command -v nft >/dev/null 2>&1 && [[ "${EUID}" -eq 0 ]]; then
+        local handles
+        handles="$(nft -a list chain inet perchguard input 2>/dev/null | awk -v tag="conure-dev-${port}" '$0 ~ tag {print $NF}' || true)"
+        for h in ${handles}; do
+            nft delete rule inet perchguard input handle "${h}" 2>/dev/null || true
+        done
+    fi
+    rm -f "${STATE_DIR}/${port}/tcp.port" "${STATE_DIR}/${port}.tcp.port" "${STATE_DIR}/${port}-tcp.port" "${STATE_DIR}/${port}.port"
+    if command -v systemctl >/dev/null 2>&1 && [[ "${EUID}" -eq 0 ]]; then
+        systemctl stop "perch-leash-close-${port}.timer" 2>/dev/null || true
+    fi
+}
+
+CMD="${1:-status}"
+shift || true
+
+case "${CMD}" in
+    offline)
+        if [[ $# -eq 0 ]]; then
+            echo "ERROR: offline requires a command to run." >&2
+            exit 1
+        fi
+        if [[ "$1" == "--dry-run" ]]; then
+            shift
+            printf '[dry-run] bwrap --unshare-net --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin --proc /proc --dev /dev --tmpfs /tmp --ro-bind /etc /etc --bind %q %q' "${HOME}" "${HOME}"
+            printf ' %q' "$@"
+            printf '\n'
+            exit 0
+        fi
+        if ! command -v bwrap >/dev/null 2>&1; then
+            echo "ERROR: bubblewrap (bwrap) is required for perch-leash offline." >&2
+            exit 2
+        fi
+        exec bwrap \
+            --unshare-net \
+            --ro-bind /usr /usr \
+            --symlink usr/lib /lib \
+            --symlink usr/lib /lib64 \
+            --symlink usr/bin /bin \
+            --symlink usr/sbin /sbin \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --ro-bind /etc /etc \
+            --bind "${HOME}" "${HOME}" \
+            "$@"
+        ;;
+    dev-open)
+        PORTS=()
+        DURATION="${DEFAULT_FOR}"
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --for)
+                    DURATION="${2:-2h}"
+                    shift 2
+                    ;;
+                --dry-run)
+                    DRY_RUN=1
+                    shift
+                    ;;
+                *)
+                    if [[ "$1" =~ ^[0-9]+$ ]]; then
+                        PORTS+=("$1")
+                    else
+                        echo "ERROR: invalid port or option '$1'" >&2
+                        exit 1
+                    fi
+                    shift
+                    ;;
+            esac
+        done
+        [[ ${#PORTS[@]} -eq 0 ]] && PORTS=("${DEFAULT_PORTS[@]}")
+        SECS="$(parse_duration_secs "${DURATION}")"
+        if (( SECS <= 0 )); then
+            echo "ERROR: invalid duration '${DURATION}' (use e.g. 30m, 2h, 300s)." >&2
+            exit 1
+        fi
+        EXPIRES=$(( $(date +%s) + SECS ))
+        for port in "${PORTS[@]}"; do
+            if [[ "${DRY_RUN}" -eq 1 ]]; then
+                echo "[dry-run] nft add rule inet perchguard input tcp dport ${port} accept comment \"conure-dev-${port}\""
+                echo "[dry-run] systemd-run --unit=perch-leash-close-${port} --on-active=${DURATION} /usr/local/bin/perch-leash close ${port}"
+                continue
+            fi
+            if [[ "${EUID}" -ne 0 ]]; then
+                echo "ERROR: dev-open requires root privileges (or pass --dry-run)." >&2
+                exit 2
+            fi
+            mkdir -p "${STATE_DIR}"
+            if command -v nft >/dev/null 2>&1; then
+                nft add rule inet perchguard input tcp dport "${port}" accept comment "\"conure-dev-${port}\""
+            fi
+            printf '%s\n' "${EXPIRES}" > "${STATE_DIR}/${port}.port"
+            if command -v systemd-run >/dev/null 2>&1; then
+                systemd-run --quiet --unit="perch-leash-close-${port}" --on-active="${DURATION}" \
+                    /usr/local/bin/perch-leash close "${port}" 2>/dev/null || true
+            fi
+            echo "perch-leash: opened tcp/${port} for ${DURATION} (auto-closes at epoch ${EXPIRES})"
+        done
+        ;;
+    close)
+        if [[ $# -eq 0 ]]; then
+            if [[ -d "${STATE_DIR}" ]]; then
+                for f in "${STATE_DIR}"/*.port; do
+                    [[ -f "$f" ]] || continue
+                    p="$(basename "$f" .port)"
+                    close_port "$p"
+                    echo "perch-leash: closed tcp/${p}"
+                done
+            fi
+        else
+            for p in "$@"; do
+                close_port "$p"
+                echo "perch-leash: closed tcp/${p}"
+            done
+        fi
+        ;;
+    status)
+        echo "=== ConureOS perch-leash — Temporary Dev Ports ==="
+        FOUND=0
+        NOW="$(date +%s)"
+        if [[ -d "${STATE_DIR}" ]]; then
+            for f in "${STATE_DIR}"/*.port; do
+                [[ -f "$f" ]] || continue
+                FOUND=1
+                p="$(basename "$f" .port)"
+                exp="$(head -n1 "$f" | tr -d '[:space:]')"
+                rem=$(( exp - NOW ))
+                if (( rem < 0 )); then rem=0; fi
+                printf '  tcp/%-6s  remaining: %dm %ds\n' "${p}" $(( rem / 60 )) $(( rem % 60 ))
+            done
+        fi
+        if (( FOUND == 0 )); then
+            echo "  (none — strict perchguard defaults active)"
+        fi
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown command '${CMD}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

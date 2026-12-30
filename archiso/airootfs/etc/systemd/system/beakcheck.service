@@ -1,0 +1,10 @@
+[Unit]
+Description=ConureOS beakcheck Staged-Only Firmware Metadata Check (LVFS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/beakcheck
+Nice=15
+IOSchedulingClass=idle

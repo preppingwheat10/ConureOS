@@ -1,0 +1,107 @@
+# ConureOS v0.1 "Plume" — Plymouth Boot Splash Script
+# Palette: Void Obsidian (#0b0e14), Hairline (#1f2735), Sun Yellow (#F5C400),
+#          Text (#e6edf3), Muted (#7d8590), Alert (#ff5555).
+# Policy : ~1.5s lightweight opacity pulse during boot; instant cut on exit.
+
+# 1. Matte Void Obsidian (#0b0e14) full-screen background
+Window.SetBackgroundTopColor(0.043, 0.055, 0.078);
+Window.SetBackgroundBottomColor(0.043, 0.055, 0.078);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+cx = screen_w / 2;
+cy = screen_h / 2;
+
+# 2. Centered Sun Yellow (#F5C400) angular Conure emblem
+emblem_img = Image("emblem.png");
+emblem_sprite = Sprite(emblem_img);
+emblem_x = cx - (emblem_img.GetWidth() / 2);
+emblem_y = cy - (emblem_img.GetHeight() / 2) - 42;
+emblem_sprite.SetPosition(emblem_x, emblem_y, 10);
+emblem_sprite.SetOpacity(1.0);
+
+# 3. Monospace CONURE OS wordmark beneath emblem
+wordmark_img = Image("wordmark.png");
+wordmark_sprite = Sprite(wordmark_img);
+wordmark_x = cx - (wordmark_img.GetWidth() / 2);
+wordmark_y = emblem_y + emblem_img.GetHeight() + 18;
+wordmark_sprite.SetPosition(wordmark_x, wordmark_y, 10);
+wordmark_sprite.SetOpacity(1.0);
+
+# 4. 2px hairline progress bar track (#1f2735) + active fill (#F5C400)
+bar_bg_img = Image("progress-bg.png");
+bar_fg_img = Image("progress-bar.png");
+bar_w = bar_bg_img.GetWidth();
+bar_h = bar_bg_img.GetHeight();
+bar_x = cx - (bar_w / 2);
+bar_y = wordmark_y + wordmark_img.GetHeight() + 18;
+
+bar_bg_sprite = Sprite(bar_bg_img);
+bar_bg_sprite.SetPosition(bar_x, bar_y, 9);
+
+bar_fg_sprite = Sprite();
+bar_fg_sprite.SetPosition(bar_x, bar_y, 11);
+
+# Optional status / LUKS prompt line (never steals layout)
+status_sprite = Sprite();
+status_sprite.SetPosition(cx, bar_y + 18, 12);
+
+# 5. Lightweight ~1.5s pulse loop (50 Hz Plymouth tick -> 75 frames per cycle)
+pulse_tick = 0;
+
+fun RefreshCallback() {
+    pulse_tick = pulse_tick + 1;
+    phase = (pulse_tick / 75.0) * 6.2831853;
+    opacity = 0.86 + (0.14 * Math.Cos(phase));
+    emblem_sprite.SetOpacity(opacity);
+}
+Plymouth.SetRefreshFunction(RefreshCallback);
+
+# 6. Progress bar tied directly to systemd boot progress (0.0 .. 1.0)
+fun BootProgressCallback(duration, progress) {
+    if (progress < 0.0) progress = 0.0;
+    if (progress > 1.0) progress = 1.0;
+
+    fill_w = Math.Int(bar_w * progress);
+    if (fill_w < 2) fill_w = 2;
+
+    scaled_fg = bar_fg_img.Scale(fill_w, bar_h);
+    bar_fg_sprite.SetImage(scaled_fg);
+}
+Plymouth.SetBootProgressFunction(BootProgressCallback);
+
+# 7. Crisp monospace status & LUKS2 password prompt support
+fun ShowText(text, r, g, b) {
+    img = Image.Text(text, r, g, b, 1, "JetBrains Mono, DejaVu Sans Mono 10");
+    status_sprite.SetImage(img);
+    status_sprite.SetPosition(cx - (img.GetWidth() / 2), bar_y + 18, 12);
+}
+
+fun MessageCallback(text) {
+    ShowText(text, 0.490, 0.522, 0.565);
+}
+Plymouth.SetMessageFunction(MessageCallback);
+
+fun DisplayNormalCallback() {
+    ShowText("", 0.902, 0.929, 0.953);
+}
+Plymouth.SetDisplayNormalFunction(DisplayNormalCallback);
+
+fun DisplayPasswordCallback(prompt, bullets) {
+    mask = "";
+    for (i = 0; i < bullets; i++) {
+        mask = mask + "*";
+    }
+    ShowText(prompt + "  " + mask, 0.961, 0.769, 0.0);
+}
+Plymouth.SetDisplayPasswordFunction(DisplayPasswordCallback);
+
+# 8. Instant cut on exit: zero trailing fade delays before TTY / Sway starts
+fun QuitCallback() {
+    emblem_sprite.SetOpacity(0);
+    wordmark_sprite.SetOpacity(0);
+    bar_bg_sprite.SetOpacity(0);
+    bar_fg_sprite.SetOpacity(0);
+    status_sprite.SetOpacity(0);
+}
+Plymouth.SetQuitFunction(QuitCallback);

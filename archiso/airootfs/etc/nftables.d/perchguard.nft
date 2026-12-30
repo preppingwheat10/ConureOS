@@ -1,0 +1,56 @@
+#!/usr/sbin/nft -f
+# ConureOS perchguard — Default-deny nftables firewall
+# Allows: loopback, ICMP/ICMPv6, established/related, DHCP client, and waydroid0.
+# Managed via: unleash off/on perchguard
+
+table inet perchguard
+delete table inet perchguard
+
+table inet perchguard {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # Loopback always permitted
+        iifname "lo" accept
+
+        # Connection tracking
+        ct state established,related accept
+        ct state invalid drop
+
+        # ICMP / ICMPv6 (essential for path MTU discovery & IPv6 SLAAC/NDP)
+        ip protocol icmp accept
+        ip6 nexthdr ipv6-icmp accept
+
+        # DHCP client responses
+        udp sport 67 udp dport 68 accept
+        ip6 nexthdr udp udp sport 547 udp dport 546 accept
+
+        # Waydroid Android container bridge
+        iifname "waydroid0" accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # Permit routed container traffic to/from waydroid0
+        iifname "waydroid0" accept
+        oifname "waydroid0" accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
+
+table ip perchguard_nat
+delete table ip perchguard_nat
+
+table ip perchguard_nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 192.168.240.0/24 oifname != "waydroid0" masquerade
+    }
+}

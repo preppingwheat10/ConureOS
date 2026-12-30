@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS chirp-crash-notify — Event-driven crash notification hook (0 MB idle RAM)
+# Sends a notification with a [Diagnose] action opening `foot -e chirp autopsy <target>`.
+
+TARGET="${1:-}"
+DRY_RUN=0
+
+if [[ "${TARGET}" == "--dry-run" || "${2:-}" == "--dry-run" ]]; then
+    DRY_RUN=1
+    [[ "${TARGET}" == "--dry-run" ]] && TARGET="sample-app"
+fi
+
+if [[ -z "${TARGET}" || "${TARGET}" == "-h" || "${TARGET}" == "--help" ]]; then
+    echo "Usage: chirp-crash-notify <unit-or-coredump-pid> [--dry-run]"
+    exit 0
+fi
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] notify-send -u critical -a ConureOS -A diagnose=Diagnose 'App crashed: ${TARGET}' 'Click Diagnose to run chirp autopsy'"
+    echo "[dry-run] on action 'diagnose': foot -e chirp autopsy ${TARGET}"
+    exit 0
+fi
+
+if command -v notify-send >/dev/null 2>&1; then
+    ACTION="$(notify-send -u critical -a ConureOS --wait \
+        -A "diagnose=Diagnose" \
+        "App crashed: ${TARGET}" \
+        "Click Diagnose to inspect the last 50 trace lines." 2>/dev/null || true)"
+    if [[ "${ACTION}" == "diagnose" ]] && command -v foot >/dev/null 2>&1; then
+        exec foot -T "chirp-autopsy" sh -c "chirp autopsy '${TARGET}'; read -r -p 'Press Enter to close...' _"
+    fi
+else
+    echo "chirp-crash-notify: crash detected for '${TARGET}'. Run: chirp autopsy ${TARGET}"
+fi

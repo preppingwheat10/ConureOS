@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = boot/*
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/systemd/boot/efi/*
+
+[Action]
+Description = Signing updated kernels and EFI binaries with ConureOS talonlock (if keys exist)...
+When = PostTransaction
+Exec = /usr/local/bin/talonlock auto-sign

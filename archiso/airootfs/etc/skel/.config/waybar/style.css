@@ -1,0 +1,68 @@
+/* ConureOS v0.1 "Plume" — Waybar theme (zero animations, blur, shadows, rounding) */
+* {
+    font-family: "JetBrains Mono", "IBM Plex Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 0;
+    border: none;
+    transition: none;
+    box-shadow: none;
+    text-shadow: none;
+    min-height: 0;
+}
+
+window#waybar {
+    background-color: #0b0e14;
+    color: #e6edf3;
+    border-bottom: 1px solid #1f2735;
+}
+
+#workspaces button {
+    padding: 0 9px;
+    color: #7d8590;
+    background-color: #0b0e14;
+    border-right: 1px solid #1f2735;
+}
+
+#workspaces button.focused {
+    color: #0b0e14;
+    background-color: #F5C400;
+    font-weight: 700;
+}
+
+#workspaces button.urgent {
+    color: #0b0e14;
+    background-color: #ff5555;
+}
+
+#clock {
+    color: #e6edf3;
+    padding: 0 12px;
+    font-weight: 600;
+}
+
+#cpu,
+#memory,
+#network,
+#custom-perchguard,
+#custom-nest {
+    padding: 0 10px;
+    background-color: #0b0e14;
+    color: #e6edf3;
+    border-left: 1px solid #1f2735;
+}
+
+#network.disconnected {
+    color: #ff5555;
+}
+
+#custom-perchguard.ok,
+#custom-nest.ok {
+    color: #F5C400;
+}
+
+#custom-perchguard.alert,
+#custom-nest.alert {
+    color: #ff5555;
+    font-weight: 700;
+}

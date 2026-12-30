@@ -1,0 +1,49 @@
+{
+  // ConureOS v0.1 "Plume" — Ultra-thin 26px Waybar (zero animations)
+  "layer": "top",
+  "position": "top",
+  "height": 26,
+  "spacing": 0,
+  "modules-left": ["sway/workspaces"],
+  "modules-center": ["clock"],
+  "modules-right": [
+    "cpu",
+    "memory",
+    "network",
+    "custom/perchguard",
+    "custom/nest"
+  ],
+  "sway/workspaces": {
+    "disable-scroll": true,
+    "all-outputs": true,
+    "format": "{name}"
+  },
+  "cpu": {
+    "interval": 3,
+    "format": "CPU {usage}%"
+  },
+  "memory": {
+    "interval": 5,
+    "format": "RAM {used:0.2f}G"
+  },
+  "network": {
+    "format-wifi": "NET {essid}",
+    "format-ethernet": "NET {ipaddr}",
+    "format-disconnected": "NET DOWN",
+    "tooltip": false
+  },
+  "custom/perchguard": {
+    "interval": 10,
+    "return-type": "json",
+    "exec": "if grep -q '^perchguard=off' /etc/conureos/unleash.state 2>/dev/null; then printf '{\"text\":\"PG:OFF\",\"class\":\"alert\"}\\n'; else printf '{\"text\":\"PG:ON\",\"class\":\"ok\"}\\n'; fi"
+  },
+  "custom/nest": {
+    "interval": 10,
+    "return-type": "json",
+    "exec": "if [ -d /mnt/nest/apps ]; then printf '{\"text\":\"NEST:ON\",\"class\":\"ok\"}\\n'; else printf '{\"text\":\"NEST:OFF\",\"class\":\"alert\"}\\n'; fi"
+  },
+  "clock": {
+    "format": "{:%Y-%m-%d  %H:%M}",
+    "tooltip": false
+  }
+}

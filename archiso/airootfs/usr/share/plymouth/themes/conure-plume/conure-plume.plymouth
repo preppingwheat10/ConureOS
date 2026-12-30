@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=conure-plume
+Description=ConureOS v0.1 "Plume" — obsidian & Sun Yellow angular boot splash (instant cut)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/conure-plume
+ScriptFile=/usr/share/plymouth/themes/conure-plume/conure-plume.script

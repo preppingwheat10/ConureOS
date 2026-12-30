@@ -1,0 +1,10 @@
+[package]
+name = "nest-sync"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Declarative /mnt/nest/config/nest.toml export and reconcile utility"
+
+[dependencies]
+conure-hal = { path = "../conure-hal" }

@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS talonlock — Secure Boot & UKI signing manager (via sbctl)
+# Enables Windows 11 dual-boot without disabling Secure Boot by enrolling
+# custom keys alongside Microsoft UEFI keys (-m).
+# Integrates with unleash: unleash status / unleash off talonlock
+
+KEYS_DIR="${TALONLOCK_KEYS_DIR:-/usr/share/secureboot/keys}"
+BOOT_DIR="${TALONLOCK_BOOT_DIR:-/boot}"
+
+usage() {
+    cat <<'EOF'
+Usage: talonlock <status|enroll|sign-all|auto-sign|disable|enable> [--yes-i-know] [-h|--help]
+
+Commands:
+  status       Report Secure Boot state, Setup Mode, enrolled keys, and signing status
+  enroll       Create keys & enroll with Microsoft keys (Windows 11 / Option ROM safe)
+  sign-all     Sign active kernel/UKI and bootloader EFI binaries via sbctl
+  auto-sign    Hook entrypoint: signs only when keys exist and talonlock is enabled
+  disable      Disable auto-sign hook cleanly via unleash
+  enable       Re-enable auto-sign hook via unleash
+EOF
+}
+
+is_unleashed_off() {
+    if command -v unleash >/dev/null 2>&1; then
+        ! unleash is-enabled talonlock >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+check_efi_var_flag() {
+    local pattern="$1"
+    local var_file
+    var_file="$(find /sys/firmware/efi/efivars -maxdepth 1 -name "${pattern}-*" 2>/dev/null | head -n1 || true)"
+    if [[ -z "${var_file}" || ! -r "${var_file}" ]]; then
+        echo "unavailable"
+        return 0
+    fi
+    local byte
+    byte="$(od -An -j4 -N1 -tu1 "${var_file}" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "${byte}" == "1" ]]; then
+        echo "enabled"
+    elif [[ "${byte}" == "0" ]]; then
+        echo "disabled"
+    else
+        echo "unknown"
+    fi
+}
+
+sign_binaries() {
+    if ! command -v sbctl >/dev/null 2>&1; then
+        echo "ERROR: sbctl is not installed." >&2
+        exit 2
+    fi
+    if [[ ! -d "${KEYS_DIR}" ]]; then
+        echo "ERROR: Secure Boot keys not found at ${KEYS_DIR}. Run: sudo talonlock enroll" >&2
+        exit 1
+    fi
+    local targets=(
+        "${BOOT_DIR}/vmlinuz-linux"
+        "${BOOT_DIR}/EFI/BOOT/BOOTX64.EFI"
+        "${BOOT_DIR}/EFI/systemd/systemd-bootx64.efi"
+    )
+    local signed=0
+    for bin in "${targets[@]}"; do
+        if [[ -f "${bin}" ]]; then
+            echo "talonlock: signing ${bin}"
+            sbctl sign -s "${bin}"
+            signed=$((signed + 1))
+        fi
+    done
+    # Also sign any UKI images under EFI/Linux/
+    if [[ -d "${BOOT_DIR}/EFI/Linux" ]]; then
+        while IFS= read -r -d '' uki; do
+            echo "talonlock: signing UKI ${uki}"
+            sbctl sign -s "${uki}"
+            signed=$((signed + 1))
+        done < <(find "${BOOT_DIR}/EFI/Linux" -maxdepth 1 -type f -name '*.efi' -print0)
+    fi
+    echo "talonlock: signed ${signed} EFI/kernel binary(ies)."
+    sbctl verify || true
+}
+
+CMD="${1:-status}"
+shift || true
+YES_FLAG=0
+[[ "${1:-}" == "--yes-i-know" ]] && YES_FLAG=1
+
+case "${CMD}" in
+    status)
+        SB_STATE="$(check_efi_var_flag SecureBoot)"
+        SETUP_MODE="$(check_efi_var_flag SetupMode)"
+        KEYS_PRESENT="no"
+        [[ -d "${KEYS_DIR}" ]] && KEYS_PRESENT="yes"
+        HOOK_STATE="enabled"
+        is_unleashed_off && HOOK_STATE="disabled (via unleash)"
+        cat <<EOF
+=== ConureOS talonlock — Secure Boot Status ===
+Secure Boot      : ${SB_STATE}
+Setup Mode       : ${SETUP_MODE}
+Custom Keys Dir  : ${KEYS_PRESENT} (${KEYS_DIR})
+Auto-Sign Hook   : ${HOOK_STATE}
+EOF
+        if command -v sbctl >/dev/null 2>&1; then
+            echo ""
+            sbctl status || true
+        else
+            echo "sbctl            : not installed on this host"
+        fi
+        ;;
+    enroll)
+        if ! command -v sbctl >/dev/null 2>&1; then
+            echo "ERROR: sbctl is not installed. Install via: sudo pacman -S sbctl" >&2
+            exit 2
+        fi
+        if [[ "${EUID}" -ne 0 ]]; then
+            echo "ERROR: talonlock enroll requires root privileges." >&2
+            exit 2
+        fi
+        SETUP_MODE="$(check_efi_var_flag SetupMode)"
+        if [[ "${SETUP_MODE}" != "enabled" ]]; then
+            cat >&2 <<'EOF'
+ERROR: UEFI firmware is NOT in Setup Mode.
+To dual-boot ConureOS with Windows 11 under Secure Boot:
+  1. Reboot into UEFI/BIOS firmware settings.
+  2. Navigate to Security -> Secure Boot -> Key Management.
+  3. Clear/Reset Secure Boot keys (places firmware into Setup Mode).
+  4. Boot ConureOS and run: sudo talonlock enroll && sudo talonlock sign-all
+EOF
+            exit 3
+        fi
+        if [[ "${YES_FLAG}" -eq 0 ]]; then
+            cat >&2 <<'EOF'
+WARNING: talonlock enroll will modify your UEFI Secure Boot key database (PK/KEK/db).
+Microsoft keys (-m) WILL be included so Windows 11 and GPU Option ROMs keep booting.
+Type 'ENROLL KEYS' to continue:
+EOF
+            read -r CONFIRM
+            if [[ "${CONFIRM}" != "ENROLL KEYS" ]]; then
+                echo "Aborted by user."
+                exit 1
+            fi
+        fi
+        sbctl create-keys
+        sbctl enroll-keys -m -f
+        if command -v unleash >/dev/null 2>&1; then
+            unleash on talonlock >/dev/null 2>&1 || true
+        fi
+        echo "talonlock: keys enrolled with Microsoft compatibility (-m)."
+        echo "           Next step: sudo talonlock sign-all"
+        ;;
+    sign-all)
+        if [[ "${EUID}" -ne 0 ]]; then
+            echo "ERROR: talonlock sign-all requires root privileges." >&2
+            exit 2
+        fi
+        sign_binaries
+        ;;
+    auto-sign)
+        if is_unleashed_off; then
+            exit 0
+        fi
+        if [[ ! -d "${KEYS_DIR}" ]]; then
+            exit 0
+        fi
+        if ! command -v sbctl >/dev/null 2>&1; then
+            exit 0
+        fi
+        sign_binaries
+        ;;
+    disable)
+        if command -v unleash >/dev/null 2>&1; then
+            if [[ "${YES_FLAG}" -eq 1 ]]; then
+                unleash off talonlock --yes-i-know
+            else
+                unleash off talonlock
+            fi
+        else
+            echo "ERROR: unleash CLI not found." >&2
+            exit 1
+        fi
+        ;;
+    enable)
+        if command -v unleash >/dev/null 2>&1; then
+            unleash on talonlock
+        else
+            echo "ERROR: unleash CLI not found." >&2
+            exit 1
+        fi
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown command '${CMD}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

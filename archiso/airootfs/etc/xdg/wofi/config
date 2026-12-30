@@ -1,0 +1,15 @@
+# ConureOS v0.1 "Plume" — Wofi keyboard-first launcher config
+show=drun
+prompt=> 
+width=460
+height=320
+always_parse_args=true
+show_all=false
+print_command=true
+insensitive=true
+allow_images=false
+allow_markup=false
+no_actions=true
+term=foot
+layer=overlay
+location=center

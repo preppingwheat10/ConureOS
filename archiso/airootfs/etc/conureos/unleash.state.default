@@ -1,0 +1,8 @@
+# Default security pack state (all managed by /usr/local/bin/unleash)
+perchguard=on
+eggshell=optional
+ringband=on
+featherback=on
+talonlock=optional
+beakcheck=on
+wingman=on

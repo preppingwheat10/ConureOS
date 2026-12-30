@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Roost Control Center
+GenericName=ConureOS Settings and Diagnostics
+Comment=Manage updates, runtimes, and ConureOS diagnostics
+Exec=roost-gui
+Icon=conure-emblem
+Terminal=false
+Categories=System;Settings;
+StartupNotify=false
+Keywords=ConureOS;Roost;Updates;Diagnostics;

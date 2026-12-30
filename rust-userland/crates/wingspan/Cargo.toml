@@ -1,0 +1,10 @@
+[package]
+name = "wingspan"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Lean Sway IPC display, scale, and power manager with conure-hal portability"
+
+[dependencies]
+conure-hal = { path = "../conure-hal" }

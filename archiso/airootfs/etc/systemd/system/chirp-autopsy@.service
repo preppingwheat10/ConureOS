@@ -1,0 +1,7 @@
+# On-demand crash notification template (NEVER enabled at boot; 0 MB idle RAM)
+[Unit]
+Description=ConureOS One-Shot Crash Notification for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/chirp-crash-notify %i

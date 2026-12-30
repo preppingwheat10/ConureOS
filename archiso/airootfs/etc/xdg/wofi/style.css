@@ -1,0 +1,52 @@
+/* ConureOS v0.1 "Plume" — Wofi flat obsidian theme (1px Sun Yellow border) */
+* {
+    font-family: "JetBrains Mono", "IBM Plex Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    border-radius: 0;
+    box-shadow: none;
+    text-shadow: none;
+    transition: none;
+}
+
+window {
+    background-color: #0b0e14;
+    border: 1px solid #F5C400;
+    margin: 0;
+}
+
+#outer-box {
+    padding: 8px;
+    background-color: #0b0e14;
+}
+
+#input {
+    margin: 0 0 8px 0;
+    padding: 6px 10px;
+    background-color: #121721;
+    color: #e6edf3;
+    border: 1px solid #1f2735;
+}
+
+#input:focus {
+    border: 1px solid #F5C400;
+}
+
+#inner-box {
+    background-color: #0b0e14;
+}
+
+#entry {
+    padding: 5px 10px;
+    color: #7d8590;
+    background-color: #0b0e14;
+}
+
+#entry:selected {
+    background-color: #F5C400;
+    color: #0b0e14;
+    font-weight: 700;
+}
+
+#text:selected {
+    color: #0b0e14;
+}

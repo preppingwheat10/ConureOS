@@ -1,0 +1,10 @@
+[Unit]
+Description=ConureOS perch-sync ConureNest State Synchronizer
+After=conure-nest.service
+Requires=conure-nest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/perch-sync
+Nice=10
+IOSchedulingClass=idle

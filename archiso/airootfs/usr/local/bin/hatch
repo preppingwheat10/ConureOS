@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS hatch — Disk installer supporting:
+#   - partition : Co-install into user-specified root/ESP/ConureNest partitions
+#   - wipe      : Wipe entire target disk (GPT: ESP + ConureRoot + ConureNest)
+# Default root FS: atomic Btrfs (@, @snapshots, @var_log). Fallback: --fs ext4.
+# Supports optional eggshell (LUKS2 argon2id), --secure-boot (talonlock), and --dry-run.
+
+MODE=""
+DISK=""
+ROOT_PART=""
+ESP_PART=""
+NEST_PART=""
+ROOT_SIZE_GIB=32
+ROOT_FS="btrfs"
+ENCRYPT_EGGSHELL=0
+ENABLE_SECURE_BOOT=0
+DRY_RUN=0
+FROM_CMDLINE=0
+HOSTNAME_TARGET="conure"
+USERNAME_TARGET="conure"
+
+usage() {
+    cat <<'EOF'
+Usage: hatch [OPTIONS]
+
+Modes:
+  --mode <partition|wipe>   Install mode (partition co-install or full disk wipe)
+  --from-cmdline            Read os_install=partition|wipe from /proc/cmdline
+
+Targets:
+  --disk <dev>              Target whole disk for wipe mode (e.g. /dev/nvme0n1)
+  --esp-part <dev>          Existing/created EFI partition (partition mode)
+  --root-part <dev>         Target ConureRoot partition (partition mode)
+  --nest-part <dev>         Optional ConureNest partition (partition mode)
+  --root-size <GiB>         ConureRoot size in wipe mode (default: 32)
+
+Options:
+  --fs <btrfs|ext4>         ConureRoot filesystem (default: btrfs atomic subvolumes)
+  --eggshell                Enable LUKS2 (argon2id) encryption on ConureRoot/ConureNest
+  --secure-boot             Enroll/sign Secure Boot keys via talonlock (keeps Windows 11 keys)
+  --hostname <name>         Target hostname (default: conure)
+  --user <name>             Primary user account (default: conure)
+  --dry-run                 Print exact commands without modifying disks
+  -h, --help                Show this help text
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode)
+            MODE="${2:-}"
+            shift 2
+            ;;
+        --from-cmdline)
+            FROM_CMDLINE=1
+            shift
+            ;;
+        --disk)
+            DISK="${2:-}"
+            shift 2
+            ;;
+        --esp-part)
+            ESP_PART="${2:-}"
+            shift 2
+            ;;
+        --root-part)
+            ROOT_PART="${2:-}"
+            shift 2
+            ;;
+        --nest-part)
+            NEST_PART="${2:-}"
+            shift 2
+            ;;
+        --root-size)
+            ROOT_SIZE_GIB="${2:-32}"
+            shift 2
+            ;;
+        --fs)
+            ROOT_FS="${2:-btrfs}"
+            shift 2
+            ;;
+        --eggshell)
+            ENCRYPT_EGGSHELL=1
+            shift
+            ;;
+        --secure-boot)
+            ENABLE_SECURE_BOOT=1
+            shift
+            ;;
+        --hostname)
+            HOSTNAME_TARGET="${2:-conure}"
+            shift 2
+            ;;
+        --user)
+            USERNAME_TARGET="${2:-conure}"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+run_cmd() {
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        printf '[dry-run]'
+        printf ' %q' "$@"
+        printf '\n'
+    else
+        "$@"
+    fi
+}
+
+if [[ "${FROM_CMDLINE}" -eq 1 ]]; then
+    if grep -qw 'os_install=wipe' /proc/cmdline; then
+        MODE="wipe"
+    elif grep -qw 'os_install=partition' /proc/cmdline; then
+        MODE="partition"
+    else
+        echo "hatch: no os_install flag present on kernel cmdline; exiting cleanly."
+        exit 0
+    fi
+fi
+
+if [[ -z "${MODE}" ]]; then
+    echo "=== ConureOS v0.1 \"Plume\" — Hatch Installer ==="
+    lsblk -d -o NAME,SIZE,TRAN,MODEL,RM
+    read -r -p "Select install mode [partition/wipe]: " MODE
+fi
+
+if [[ "${MODE}" != "partition" && "${MODE}" != "wipe" ]]; then
+    echo "ERROR: Invalid mode '${MODE}'. Expected 'partition' or 'wipe'." >&2
+    exit 1
+fi
+
+if [[ "${ROOT_FS}" != "btrfs" && "${ROOT_FS}" != "ext4" ]]; then
+    echo "ERROR: Invalid filesystem '${ROOT_FS}'. Expected 'btrfs' or 'ext4'." >&2
+    exit 1
+fi
+
+if [[ "${DRY_RUN}" -eq 0 && "${EUID}" -ne 0 ]]; then
+    echo "ERROR: hatch must run as root (or pass --dry-run)." >&2
+    exit 2
+fi
+
+part_path() {
+    local dev="$1" num="$2"
+    if [[ "${dev}" =~ (nvme[0-9]+n[0-9]+|mmcblk[0-9]+|loop[0-9]+)$ ]]; then
+        echo "${dev}p${num}"
+    else
+        echo "${dev}${num}"
+    fi
+}
+
+setup_luks_if_enabled() {
+    local dev="$1" mapper_name="$2"
+    if [[ "${ENCRYPT_EGGSHELL}" -eq 1 ]]; then
+        echo "==> eggshell: formatting ${dev} with LUKS2 (argon2id)" >&2
+        run_cmd cryptsetup luksFormat --type luks2 --pbkdf argon2id --label "${mapper_name}" "${dev}" >&2
+        run_cmd cryptsetup open "${dev}" "${mapper_name}" >&2
+        echo "/dev/mapper/${mapper_name}"
+    else
+        echo "${dev}"
+    fi
+}
+
+if [[ "${MODE}" == "wipe" ]]; then
+    if [[ -z "${DISK}" ]]; then
+        lsblk -d -o NAME,SIZE,TRAN,MODEL,RM
+        read -r -p "Enter target WHOLE disk to WIPE (e.g. /dev/nvme0n1): " DISK
+    fi
+    if [[ "${DRY_RUN}" -eq 0 && ! -b "${DISK}" ]]; then
+        echo "ERROR: '${DISK}' is not a valid block device." >&2
+        exit 1
+    fi
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+        echo "WARNING: ALL DATA ON ${DISK} WILL BE DESTROYED."
+        read -r -p "Type WIPE ${DISK} to confirm: " CONFIRM
+        if [[ "${CONFIRM}" != "WIPE ${DISK}" ]]; then
+            echo "Aborted by user."
+            exit 1
+        fi
+    fi
+
+    ROOT_END_MIB=$(( 513 + ROOT_SIZE_GIB * 1024 ))
+    run_cmd parted -s "${DISK}" mklabel gpt
+    run_cmd parted -s "${DISK}" mkpart CONURE_ESP fat32 1MiB 513MiB
+    run_cmd parted -s "${DISK}" set 1 esp on
+    run_cmd parted -s "${DISK}" mkpart ConureRoot "${ROOT_FS}" 513MiB "${ROOT_END_MIB}MiB"
+    run_cmd parted -s "${DISK}" mkpart ConureNest ext4 "${ROOT_END_MIB}MiB" 100%
+    run_cmd udevadm settle
+
+    ESP_PART="$(part_path "${DISK}" 1)"
+    ROOT_PART="$(part_path "${DISK}" 2)"
+    NEST_PART="$(part_path "${DISK}" 3)"
+    run_cmd mkfs.fat -F32 -n CONURE_ESP "${ESP_PART}"
+else
+    if [[ -z "${ROOT_PART}" ]]; then
+        lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT
+        read -r -p "Enter target ConureRoot partition: " ROOT_PART
+    fi
+    if [[ -z "${ESP_PART}" ]]; then
+        read -r -p "Enter existing EFI System Partition (ESP): " ESP_PART
+    fi
+    if [[ -z "${NEST_PART}" ]]; then
+        read -r -p "Enter ConureNest partition (blank to share /mnt/nest dir on root): " NEST_PART
+    fi
+    if [[ "${DRY_RUN}" -eq 0 && ( ! -b "${ROOT_PART}" || ! -b "${ESP_PART}" ) ]]; then
+        echo "ERROR: Invalid partition device supplied." >&2
+        exit 1
+    fi
+fi
+
+# Format root (atomic Btrfs subvolumes by default, or ext4 fallback) and optional ConureNest
+ROOT_DEV="$(setup_luks_if_enabled "${ROOT_PART}" "conure_root")"
+if [[ "${ROOT_FS}" == "btrfs" ]]; then
+    run_cmd mkfs.btrfs -f -L ConureRoot "${ROOT_DEV}"
+else
+    run_cmd mkfs.ext4 -F -L ConureRoot "${ROOT_DEV}"
+fi
+
+NEST_DEV=""
+if [[ -n "${NEST_PART}" ]]; then
+    NEST_DEV="$(setup_luks_if_enabled "${NEST_PART}" "conure_nest")"
+    run_cmd mkfs.ext4 -F -L ConureNest "${NEST_DEV}"
+fi
+
+TARGET_MNT="/mnt/conure-install"
+run_cmd mkdir -p "${TARGET_MNT}"
+if [[ "${ROOT_FS}" == "btrfs" ]]; then
+    run_cmd mount "${ROOT_DEV}" "${TARGET_MNT}"
+    run_cmd btrfs subvolume create "${TARGET_MNT}/@"
+    run_cmd btrfs subvolume create "${TARGET_MNT}/@snapshots"
+    run_cmd btrfs subvolume create "${TARGET_MNT}/@var_log"
+    run_cmd umount "${TARGET_MNT}"
+    run_cmd mount -o noatime,compress=zstd:3,subvol=@ "${ROOT_DEV}" "${TARGET_MNT}"
+    run_cmd mkdir -p "${TARGET_MNT}/.snapshots" "${TARGET_MNT}/var/log"
+    run_cmd mount -o noatime,compress=zstd:3,subvol=@snapshots "${ROOT_DEV}" "${TARGET_MNT}/.snapshots"
+    run_cmd mount -o noatime,compress=zstd:3,subvol=@var_log "${ROOT_DEV}" "${TARGET_MNT}/var/log"
+else
+    run_cmd mount "${ROOT_DEV}" "${TARGET_MNT}"
+fi
+run_cmd mkdir -p "${TARGET_MNT}/boot" "${TARGET_MNT}/mnt/nest"
+run_cmd mount "${ESP_PART}" "${TARGET_MNT}/boot"
+if [[ -n "${NEST_DEV}" ]]; then
+    run_cmd mount "${NEST_DEV}" "${TARGET_MNT}/mnt/nest"
+fi
+
+echo "==> Copying ConureOS base system to ${TARGET_MNT}"
+run_cmd rsync -aAX --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/tmp/*' \
+    --exclude='/run/*' --exclude='/mnt/*' --exclude='/media/*' --exclude='/lost+found' \
+    / "${TARGET_MNT}/"
+
+# Initialize ConureNest layout
+for sub in apps/flatpak apps/payloads canopy/bottles canopy/waydroid canopy/darling config home molt-meta projects; do
+    run_cmd mkdir -p "${TARGET_MNT}/mnt/nest/${sub}"
+done
+
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+    echo "${HOSTNAME_TARGET}" > "${TARGET_MNT}/etc/hostname"
+    genfstab -U "${TARGET_MNT}" > "${TARGET_MNT}/etc/fstab"
+    if [[ -n "${NEST_DEV}" ]]; then
+        NEST_UUID="$(blkid -s UUID -o value "${NEST_DEV}")"
+        echo "${NEST_UUID}" > "${TARGET_MNT}/mnt/nest/config/ringband.uuid"
+        chmod 0644 "${TARGET_MNT}/mnt/nest/config/ringband.uuid"
+    fi
+
+    # Write installed-system mkinitcpio hooks (adds `encrypt` when eggshell is enabled, `btrfs` for Btrfs)
+    mkdir -p "${TARGET_MNT}/etc/mkinitcpio.conf.d"
+    MOD_LINE=""
+    [[ "${ROOT_FS}" == "btrfs" ]] && MOD_LINE="MODULES=(btrfs)"
+    if [[ "${ENCRYPT_EGGSHELL}" -eq 1 ]]; then
+        cat > "${TARGET_MNT}/etc/mkinitcpio.conf.d/10-conureos-plymouth.conf" <<EOF
+${MOD_LINE}
+HOOKS=(base udev plymouth autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)
+EOF
+    else
+        cat > "${TARGET_MNT}/etc/mkinitcpio.conf.d/10-conureos-plymouth.conf" <<EOF
+${MOD_LINE}
+HOOKS=(base udev plymouth autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)
+EOF
+    fi
+
+    # Install systemd-boot into target ESP
+    arch-chroot "${TARGET_MNT}" bootctl install
+    arch-chroot "${TARGET_MNT}" plymouth-set-default-theme conure-plume || true
+    arch-chroot "${TARGET_MNT}" mkinitcpio -P
+    ROOT_UUID="$(blkid -s UUID -o value "${ROOT_PART}")"
+    BTRFS_OPT=""
+    [[ "${ROOT_FS}" == "btrfs" ]] && BTRFS_OPT=" rootflags=subvol=@"
+    if [[ "${ENCRYPT_EGGSHELL}" -eq 1 ]]; then
+        KERNEL_OPTS="cryptdevice=UUID=${ROOT_UUID}:conure_root root=/dev/mapper/conure_root${BTRFS_OPT} rw quiet splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 loglevel=3"
+    else
+        KERNEL_OPTS="root=LABEL=ConureRoot${BTRFS_OPT} rw quiet splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 loglevel=3"
+    fi
+    cat > "${TARGET_MNT}/boot/loader/entries/conureos.conf" <<EOF
+title   ConureOS v0.1.5 Plume
+linux   /vmlinuz-linux
+initrd  /initramfs-linux.img
+options ${KERNEL_OPTS}
+EOF
+    cat > "${TARGET_MNT}/boot/loader/loader.conf" <<'EOF'
+timeout 3
+default conureos.conf
+console-mode max
+EOF
+    if [[ "${ENABLE_SECURE_BOOT}" -eq 1 ]]; then
+        echo "==> talonlock: configuring Secure Boot"
+        if arch-chroot "${TARGET_MNT}" talonlock enroll && arch-chroot "${TARGET_MNT}" talonlock sign-all; then
+            echo "==> talonlock: Secure Boot keys enrolled and EFI binaries signed."
+        else
+            echo "NOTE: UEFI may not be in Setup Mode yet. Reboot into UEFI firmware," >&2
+            echo "      clear PK / enable Setup Mode, then run: sudo talonlock enroll && sudo talonlock sign-all" >&2
+        fi
+    fi
+    if ! arch-chroot "${TARGET_MNT}" id "${USERNAME_TARGET}" >/dev/null 2>&1; then
+        arch-chroot "${TARGET_MNT}" useradd -m -G wheel,video,audio,input,seat "${USERNAME_TARGET}"
+    fi
+    echo "==> ConureOS v0.1.5 Plume installed successfully. Set password for '${USERNAME_TARGET}':"
+    arch-chroot "${TARGET_MNT}" passwd "${USERNAME_TARGET}"
+    umount -R "${TARGET_MNT}"
+else
+    if [[ "${ENABLE_SECURE_BOOT}" -eq 1 ]]; then
+        echo "[dry-run] Would run talonlock enroll && talonlock sign-all (with UEFI Setup Mode check)"
+    fi
+    echo "[dry-run] Would generate fstab, pin ringband.uuid, install systemd-boot (${ROOT_FS}), create user '${USERNAME_TARGET}', and unmount ${TARGET_MNT}"
+fi

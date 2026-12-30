@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS flightpack — Tails-style portable encrypted dev workspace
+# Bundles nest.toml, Sway/Foot/Waybar/Wofi configs, SSH/GPG keys, and apps/state.json
+# into a single zstd-compressed, age- or LUKS2-encrypted `.eggshell` archive.
+# Zero background daemons; 0 MB idle RAM.
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: flightpack <export <output.eggshell>|import <input.eggshell>|scrub> [--dry-run] [-h|--help]
+
+Commands:
+  export <out.eggshell>   Bundle nest.toml, desktop configs, SSH/GPG, state.json (zstd + age/LUKS2)
+  import <in.eggshell>    Verify checksum, decrypt, and restore into /mnt/nest/
+  scrub                   Audit host paths outside /mnt/nest & tmpfs for leaked user files
+EOF
+}
+
+CMD="${1:-scrub}"
+shift || true
+TARGET=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            TARGET="$1"
+            shift
+            ;;
+    esac
+done
+
+case "${CMD}" in
+    export)
+        if [[ -z "${TARGET}" ]]; then
+            echo "ERROR: export requires <output.eggshell>" >&2
+            exit 1
+        fi
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] Would stage: nest.toml, Sway/Foot/Waybar/Wofi configs, ~/.ssh, ~/.gnupg, apps/state.json"
+            echo "[dry-run] Would compress with zstd and encrypt to ${TARGET} (+ ${TARGET}.sha256)"
+            exit 0
+        fi
+        STAGE="$(mktemp -d /tmp/conure-flightpack.XXXXXX)"
+        trap 'rm -rf "${STAGE}"' EXIT
+        mkdir -p "${STAGE}/nest/config" "${STAGE}/nest/apps" "${STAGE}/home"
+
+        [[ -f "${NEST_DIR}/config/nest.toml" ]] && cp -a "${NEST_DIR}/config/nest.toml" "${STAGE}/nest/config/"
+        [[ -f "${NEST_DIR}/apps/state.json" ]] && cp -a "${NEST_DIR}/apps/state.json" "${STAGE}/nest/apps/"
+        [[ -f "${NEST_DIR}/apps/flatpak.list" ]] && cp -a "${NEST_DIR}/apps/flatpak.list" "${STAGE}/nest/apps/"
+
+        for cfg in sway foot waybar wofi; do
+            if [[ -d "${HOME}/.config/${cfg}" ]]; then
+                mkdir -p "${STAGE}/home/.config"
+                cp -a "${HOME}/.config/${cfg}" "${STAGE}/home/.config/"
+            elif [[ -d "${NEST_DIR}/config/${cfg}" ]]; then
+                cp -a "${NEST_DIR}/config/${cfg}" "${STAGE}/nest/config/"
+            fi
+        done
+        [[ -d "${HOME}/.ssh" ]] && cp -a "${HOME}/.ssh" "${STAGE}/home/"
+        [[ -d "${HOME}/.gnupg" ]] && cp -a "${HOME}/.gnupg" "${STAGE}/home/"
+
+        RAW_TAR="${STAGE}/payload.tar.zst"
+        tar --zstd -cf "${RAW_TAR}" -C "${STAGE}" nest home
+
+        if command -v age >/dev/null 2>&1; then
+            age -p -o "${TARGET}" "${RAW_TAR}"
+            echo "flightpack: exported age-encrypted archive -> ${TARGET}"
+        elif command -v cryptsetup >/dev/null 2>&1 && [[ "${EUID}" -eq 0 ]]; then
+            BYTES=$(( $(stat -c%s "${RAW_TAR}") + 32 * 1024 * 1024 ))
+            truncate -s "${BYTES}" "${TARGET}"
+            cryptsetup luksFormat --type luks2 --pbkdf argon2id "${TARGET}"
+            MAP_NAME="flightpack_export_$$"
+            cryptsetup open "${TARGET}" "${MAP_NAME}"
+            mkfs.ext4 -q "/dev/mapper/${MAP_NAME}"
+            MNT="${STAGE}/luks"
+            mkdir -p "${MNT}"
+            mount "/dev/mapper/${MAP_NAME}" "${MNT}"
+            cp "${RAW_TAR}" "${MNT}/payload.tar.zst"
+            umount "${MNT}"
+            cryptsetup close "${MAP_NAME}"
+            echo "flightpack: exported LUKS2-encrypted archive -> ${TARGET}"
+        else
+            echo "ERROR: neither 'age' nor root 'cryptsetup' available for encryption." >&2
+            exit 2
+        fi
+        sha256sum "${TARGET}" > "${TARGET}.sha256"
+        echo "flightpack: checksum written -> ${TARGET}.sha256"
+        ;;
+    import)
+        if [[ -z "${TARGET}" || ! -f "${TARGET}" ]]; then
+            echo "ERROR: import requires an existing <input.eggshell> file." >&2
+            exit 1
+        fi
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] Would verify ${TARGET}.sha256, decrypt via age/LUKS2, and extract into ${NEST_DIR}/"
+            exit 0
+        fi
+        if [[ -f "${TARGET}.sha256" ]]; then
+            (cd "$(dirname "${TARGET}")" && sha256sum -c "$(basename "${TARGET}").sha256")
+        fi
+        STAGE="$(mktemp -d /tmp/conure-flightpack-in.XXXXXX)"
+        trap 'rm -rf "${STAGE}"' EXIT
+        RAW_TAR="${STAGE}/payload.tar.zst"
+        if command -v age >/dev/null 2>&1 && age -d -o "${RAW_TAR}" "${TARGET}" 2>/dev/null; then
+            echo "flightpack: decrypted age archive."
+        elif command -v cryptsetup >/dev/null 2>&1 && [[ "${EUID}" -eq 0 ]]; then
+            MAP_NAME="flightpack_import_$$"
+            cryptsetup open "${TARGET}" "${MAP_NAME}"
+            MNT="${STAGE}/luks"
+            mkdir -p "${MNT}"
+            mount -o ro "/dev/mapper/${MAP_NAME}" "${MNT}"
+            cp "${MNT}/payload.tar.zst" "${RAW_TAR}"
+            umount "${MNT}"
+            cryptsetup close "${MAP_NAME}"
+            echo "flightpack: decrypted LUKS2 archive."
+        else
+            echo "ERROR: could not decrypt ${TARGET} (install 'age' or run with root 'cryptsetup')." >&2
+            exit 2
+        fi
+        mkdir -p "${NEST_DIR}"
+        tar --zstd -xf "${RAW_TAR}" -C "${STAGE}"
+        [[ -d "${STAGE}/nest" ]] && cp -a "${STAGE}/nest/." "${NEST_DIR}/"
+        if [[ -d "${STAGE}/home" ]]; then
+            mkdir -p "${NEST_DIR}/home"
+            cp -a "${STAGE}/home/." "${NEST_DIR}/home/"
+        fi
+        echo "flightpack: restored portable workspace into ${NEST_DIR}/"
+        ;;
+    scrub)
+        echo "=== ConureOS flightpack — Host Trace Scrub Audit ==="
+        LEAKS=0
+        REAL_NEST="$(readlink -f "${NEST_DIR}" 2>/dev/null || echo "${NEST_DIR}")"
+        REAL_HOME="$(readlink -f "${HOME}" 2>/dev/null || echo "${HOME}")"
+
+        if [[ "${REAL_HOME}" != "${REAL_NEST}"* ]]; then
+            for sens in "${HOME}/.ssh" "${HOME}/.gnupg"; do
+                if [[ -d "${sens}" ]]; then
+                    COUNT="$(find "${sens}" -maxdepth 2 -type f 2>/dev/null | wc -l | tr -d ' ')"
+                    if (( COUNT > 0 )); then
+                        echo "  NOTE: ${sens} contains ${COUNT} file(s) outside ${NEST_DIR}"
+                        LEAKS=$((LEAKS + 1))
+                    fi
+                fi
+            done
+        else
+            echo "  OK:   HOME resides inside ${NEST_DIR}"
+        fi
+
+        TMP_STRAY="$(find /tmp /var/tmp -maxdepth 1 -name 'conure-flightpack*' 2>/dev/null || true)"
+        if [[ -n "${TMP_STRAY}" ]]; then
+            echo "  WARN: stray staging dirs found:"
+            echo "${TMP_STRAY}" | sed 's/^/        /'
+            LEAKS=$((LEAKS + 1))
+        else
+            echo "  OK:   no stray flightpack staging dirs in /tmp or /var/tmp"
+        fi
+
+        TMPFS_CHECK="$(df -T /tmp 2>/dev/null | awk 'NR==2 {print $2}' || echo unknown)"
+        echo "  INFO: /tmp filesystem type = ${TMPFS_CHECK}"
+        if (( LEAKS == 0 )); then
+            echo "flightpack: clean (zero unexpected host trace detected)."
+        else
+            echo "flightpack: ${LEAKS} item(s) noted for manual review before unplugging FlightDrive."
+        fi
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown command '${CMD}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,9 @@
+[package]
+name = "conure-hal"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared hardware abstraction layer for ConureOS (x86_64 Plume / aarch64 Talon)"
+
+[dependencies]

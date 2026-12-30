@@ -1,0 +1,10 @@
+[package]
+name = "chirp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "ConureOS lightweight notification emitter and Waybar JSON status provider"
+
+[dependencies]
+conure-hal = { path = "../conure-hal" }

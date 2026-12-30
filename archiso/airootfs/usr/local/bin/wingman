@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS wingman — udev hotplug quirk watcher
+# Applies safe, non-destructive hardware quirks for USB HID/audio, Thunderbolt, DRM, and power.
+# Honors unleash override: unleash off wingman
+
+LOG_FILE="${WINGMAN_LOG:-/var/log/conureos/wingman.log}"
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    echo "Usage: wingman <usb-hid|usb-audio|thunderbolt|drm-hotplug|power|status> [syspath_or_kernel]"
+    exit 0
+fi
+
+EVENT="${1:-status}"
+TARGET="${2:-none}"
+TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+if command -v unleash >/dev/null 2>&1; then
+    if ! unleash is-enabled wingman >/dev/null 2>&1 && [[ "${EVENT}" != "status" ]]; then
+        exit 0
+    fi
+fi
+
+log_event() {
+    local msg="$1"
+    mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+    printf '%s wingman[%s]: %s\n' "${TS}" "${EVENT}" "${msg}" >> "${LOG_FILE}" 2>/dev/null || true
+    if command -v logger >/dev/null 2>&1; then
+        logger -t wingman "${EVENT}: ${msg}" 2>/dev/null || true
+    fi
+}
+
+case "${EVENT}" in
+    usb-hid|usb-audio)
+        # Keep USB HID & audio devices awake to avoid latency glitches / dropped keystrokes
+        CTRL="${TARGET}/power/control"
+        if [[ -w "${CTRL}" ]]; then
+            echo "on" > "${CTRL}"
+            log_event "disabled autosuspend on ${TARGET}"
+        else
+            log_event "observed ${TARGET} (power/control not writable)"
+        fi
+        ;;
+    thunderbolt)
+        log_event "thunderbolt device event: ${TARGET}"
+        ;;
+    drm-hotplug)
+        log_event "DRM display hotplug detected on ${TARGET}"
+        ;;
+    power)
+        log_event "power supply state changed: ${TARGET}"
+        ;;
+    status)
+        STATE="enabled"
+        if command -v unleash >/dev/null 2>&1 && ! unleash is-enabled wingman >/dev/null 2>&1; then
+            STATE="disabled (via unleash)"
+        fi
+        echo "wingman: ${STATE} | log=${LOG_FILE}"
+        if [[ -r "${LOG_FILE}" ]]; then
+            tail -n 10 "${LOG_FILE}"
+        fi
+        ;;
+    *)
+        log_event "unrecognized event target=${TARGET}"
+        exit 1
+        ;;
+esac

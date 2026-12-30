@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly staged-only fwupd LVFS check for ConureOS
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

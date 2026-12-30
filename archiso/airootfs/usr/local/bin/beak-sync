@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS beak-sync — Canopy compatibility runtime manager
+# Manages Wine/Bottles prefixes (.tar.zst archives), Waydroid data, and Darling layer.
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+BOTTLES_DIR="${NEST_DIR}/canopy/bottles"
+WAYDROID_DIR="${NEST_DIR}/canopy/waydroid"
+DARLING_DIR="${NEST_DIR}/canopy/darling"
+
+usage() {
+    cat <<'EOF'
+Usage: beak-sync <domain> <action> [args]
+
+Domains & Actions:
+  status                          Show summary of all Canopy compatibility layers
+  bottle init <name>              Initialize a Wine/Bottles prefix under ConureNest
+  bottle archive <name>           Compress prefix to <name>.tar.zst
+  bottle restore <name.tar.zst>   Restore archived bottle prefix
+  bottle list                     List prefixes and .tar.zst archives
+  waydroid status                 Show Waydroid data path and binder_linux readiness
+  waydroid init                   Prepare Waydroid persistent directory and link
+  darling status                  Show Darling on-demand macOS layer status
+  darling init                    Prepare Darling persistent prefix directory
+EOF
+}
+
+DOMAIN="${1:-status}"
+shift || true
+ACTION="${1:-status}"
+shift || true
+
+mkdir_canopy() {
+    mkdir -p "${BOTTLES_DIR}" "${WAYDROID_DIR}" "${DARLING_DIR}"
+}
+
+case "${DOMAIN}" in
+    status)
+        echo "=== ConureOS Canopy Status (beak-sync) ==="
+        echo "Bottles dir  : ${BOTTLES_DIR} ($(find "${BOTTLES_DIR}" -maxdepth 1 -mindepth 1 2>/dev/null | wc -l) entries)"
+        echo "Waydroid dir : ${WAYDROID_DIR} (binder_linux=$([[ -d /sys/module/binder_linux ]] && echo loaded || echo not-loaded))"
+        echo "Darling dir  : ${DARLING_DIR} (binary=$(command -v darling >/dev/null 2>&1 && echo installed || echo on-demand))"
+        echo "ntsync       : $([[ -d /sys/module/ntsync ]] && echo loaded || echo not-loaded)"
+        ;;
+    bottle)
+        mkdir_canopy
+        case "${ACTION}" in
+            list)
+                ls -lh "${BOTTLES_DIR}"
+                ;;
+            init)
+                NAME="${1:-}"
+                [[ -n "${NAME}" ]] || { echo "ERROR: bottle name required." >&2; exit 1; }
+                PREFIX="${BOTTLES_DIR}/${NAME}"
+                mkdir -p "${PREFIX}"
+                if command -v wineboot >/dev/null 2>&1; then
+                    WINEPREFIX="${PREFIX}" WINENTSYNC=1 wineboot --init
+                else
+                    echo "NOTE: wineboot not installed; created empty prefix dir at ${PREFIX}"
+                fi
+                echo "Initialized bottle: ${PREFIX}"
+                ;;
+            archive)
+                NAME="${1:-}"
+                [[ -n "${NAME}" ]] || { echo "ERROR: bottle name required." >&2; exit 1; }
+                PREFIX="${BOTTLES_DIR}/${NAME}"
+                [[ -d "${PREFIX}" ]] || { echo "ERROR: bottle '${PREFIX}' does not exist." >&2; exit 1; }
+                OUT="${BOTTLES_DIR}/${NAME}.tar.zst"
+                tar --zstd -cf "${OUT}" -C "${BOTTLES_DIR}" "${NAME}"
+                sha256sum "${OUT}" > "${OUT}.sha256"
+                echo "Archived bottle to ${OUT} (+ .sha256)"
+                ;;
+            restore)
+                ARCHIVE="${1:-}"
+                [[ -n "${ARCHIVE}" ]] || { echo "ERROR: archive filename required." >&2; exit 1; }
+                PATH_ARC="${ARCHIVE}"
+                [[ -f "${PATH_ARC}" ]] || PATH_ARC="${BOTTLES_DIR}/${ARCHIVE}"
+                [[ -f "${PATH_ARC}" ]] || { echo "ERROR: archive not found: ${ARCHIVE}" >&2; exit 1; }
+                if [[ -f "${PATH_ARC}.sha256" ]]; then
+                    (cd "$(dirname "${PATH_ARC}")" && sha256sum -c "$(basename "${PATH_ARC}").sha256")
+                fi
+                tar --zstd -xf "${PATH_ARC}" -C "${BOTTLES_DIR}"
+                echo "Restored bottle from ${PATH_ARC}"
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    waydroid)
+        mkdir_canopy
+        case "${ACTION}" in
+            status)
+                echo "Waydroid dir : ${WAYDROID_DIR}"
+                echo "binder_linux : $([[ -d /sys/module/binder_linux ]] && echo loaded || echo not-loaded)"
+                echo "waydroid0    : $([[ -d /sys/class/net/waydroid0 ]] && echo up || echo down)"
+                echo "CLI present  : $(command -v waydroid >/dev/null 2>&1 && echo yes || echo no)"
+                ;;
+            init)
+                mkdir -p "${WAYDROID_DIR}/images" "${WAYDROID_DIR}/data"
+                if [[ ! -e /var/lib/waydroid && "${EUID}" -eq 0 ]]; then
+                    ln -s "${WAYDROID_DIR}" /var/lib/waydroid
+                fi
+                echo "Prepared Waydroid storage at ${WAYDROID_DIR}"
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    darling)
+        mkdir_canopy
+        case "${ACTION}" in
+            status)
+                echo "Darling dir  : ${DARLING_DIR}"
+                echo "CLI present  : $(command -v darling >/dev/null 2>&1 && echo yes || echo no)"
+                ;;
+            init)
+                mkdir -p "${DARLING_DIR}/prefix"
+                echo "Prepared Darling on-demand layer directory at ${DARLING_DIR}/prefix"
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown domain '${DOMAIN}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

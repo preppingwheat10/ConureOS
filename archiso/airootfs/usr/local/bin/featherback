@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS featherback v2 — Atomic Btrfs snapshot, rollback & degraded-unit guard
+# - Creates read-only Btrfs snapshots under /.snapshots/ before pacman upgrades
+# - Keeps last 5 snapshots safely; generates bootable fallback entry
+#   ("ConureOS — Previous Snapshot") for systemd-boot / GRUB
+# - Gracefully skips Btrfs operations on ext4 or Live Cartridge boots
+# - Honors unleash override: unleash off featherback
+
+SNAP_ROOT="${FEATHERBACK_DIR:-/var/lib/conureos/featherback}"
+BTRFS_SNAP_DIR="${FEATHERBACK_BTRFS_DIR:-/.snapshots}"
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+BOOT_ENTRIES_DIR="${FEATHERBACK_BOOT_ENTRIES:-/boot/loader/entries}"
+GRUB_ROLLBACK_CFG="${FEATHERBACK_GRUB_CFG:-/boot/grub/conureos-rollback.cfg}"
+KEEP_COUNT=5
+DRY_RUN=0
+SWAP_SUBVOL=0
+TARGET_SNAP=""
+
+usage() {
+    cat <<'EOF'
+Usage: featherback <command> [args] [--dry-run] [-h|--help]
+
+Commands:
+  status                    Show root FS type, Btrfs snapshot readiness & latest snapshot
+  pre-upgrade               Guard failed units + create pre-upgrade snapshot (Btrfs RO + metadata)
+  post-upgrade              Refresh fallback bootloader entry ("ConureOS — Previous Snapshot")
+  post-check                Verify zero failed systemd units
+  list                      List available snapshots (Btrfs and metadata)
+  rollback [id]             Prepare rollback to snapshot ID (latest if omitted)
+    --swap-subvol           Perform atomic @ subvolume swap (default: set fallback boot entry)
+  rollback-info             Show details for latest snapshot
+  gen-boot-entry [id]       Regenerate systemd-boot / GRUB fallback entry
+  prune                     Prune oldest snapshots beyond keep count (5)
+EOF
+}
+
+ACTION="${1:-status}"
+shift || true
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --swap-subvol)
+            SWAP_SUBVOL=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            TARGET_SNAP="$1"
+            shift
+            ;;
+    esac
+done
+
+is_unleashed_off() {
+    if command -v unleash >/dev/null 2>&1; then
+        ! unleash is-enabled featherback >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+detect_root_fs() {
+    if command -v findmnt >/dev/null 2>&1; then
+        findmnt -n -o FSTYPE / 2>/dev/null || echo "unknown"
+    else
+        awk '$2 == "/" {print $3; exit}' /proc/mounts 2>/dev/null || echo "unknown"
+    fi
+}
+
+is_live_cartridge() {
+    local fstype
+    fstype="$(detect_root_fs)"
+    case "${fstype}" in
+        airootfs|overlay|squashfs|tmpfs)
+            return 0
+            ;;
+    esac
+    grep -qw 'archisobasedir=' /proc/cmdline 2>/dev/null
+}
+
+is_btrfs_ready() {
+    local fstype
+    fstype="$(detect_root_fs)"
+    [[ "${fstype}" == "btrfs" ]] && command -v btrfs >/dev/null 2>&1 && [[ -d "${BTRFS_SNAP_DIR}" ]]
+}
+
+check_degraded_units() {
+    if ! command -v systemctl >/dev/null 2>&1; then
+        return 0
+    fi
+    local failed
+    failed="$(systemctl --failed --no-legend --plain 2>/dev/null || true)"
+    if [[ -n "${failed}" ]]; then
+        echo "featherback: WARNING — failed systemd units detected:" >&2
+        echo "${failed}" >&2
+        return 1
+    fi
+    return 0
+}
+
+list_btrfs_snaps() {
+    if [[ -d "${BTRFS_SNAP_DIR}" ]]; then
+        find "${BTRFS_SNAP_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+    fi
+}
+
+list_meta_snaps() {
+    if [[ -d "${SNAP_ROOT}" ]]; then
+        find "${SNAP_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+    fi
+}
+
+latest_snap_id() {
+    local id=""
+    id="$(list_btrfs_snaps | tail -n1 || true)"
+    if [[ -z "${id}" ]]; then
+        id="$(list_meta_snaps | tail -n1 || true)"
+    fi
+    echo "${id}"
+}
+
+build_snapshot_kernel_opts() {
+    local snap_id="$1"
+    local base_opts=""
+    if [[ -r "${BOOT_ENTRIES_DIR}/conureos.conf" ]]; then
+        base_opts="$(awk '/^options[[:space:]]+/ {sub(/^options[[:space:]]+/, ""); print; exit}' "${BOOT_ENTRIES_DIR}/conureos.conf")"
+    fi
+    if [[ -z "${base_opts}" ]]; then
+        base_opts="root=LABEL=ConureRoot rw quiet splash loglevel=3"
+    fi
+    if printf '%s' "${base_opts}" | grep -q 'rootflags='; then
+        base_opts="$(printf '%s' "${base_opts}" | sed -E "s|subvol=[^,[:space:]]+|subvol=@snapshots/${snap_id}|g")"
+    else
+        base_opts="${base_opts} rootflags=subvol=@snapshots/${snap_id}"
+    fi
+    echo "${base_opts}"
+}
+
+write_fallback_boot_entry() {
+    local snap_id="${1:-}"
+    if [[ -z "${snap_id}" ]]; then
+        snap_id="$(latest_snap_id)"
+    fi
+    if [[ -z "${snap_id}" ]]; then
+        echo "featherback: no snapshot available for fallback boot entry."
+        return 0
+    fi
+
+    local opts
+    opts="$(build_snapshot_kernel_opts "${snap_id}")"
+    local entry_path="${BOOT_ENTRIES_DIR}/conureos-previous.conf"
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] Would write ${entry_path} (ConureOS — Previous Snapshot: ${snap_id})"
+        echo "[dry-run] options ${opts}"
+        if [[ -d "$(dirname "${GRUB_ROLLBACK_CFG}")" ]]; then
+            echo "[dry-run] Would write GRUB rollback config ${GRUB_ROLLBACK_CFG}"
+        fi
+        return 0
+    fi
+
+    if [[ -d "${BOOT_ENTRIES_DIR}" ]]; then
+        cat > "${entry_path}" <<EOF
+title   ConureOS — Previous Snapshot (${snap_id})
+sort-key 90
+linux   /vmlinuz-linux
+initrd  /initramfs-linux.img
+options ${opts}
+EOF
+        echo "featherback: updated fallback entry ${entry_path}"
+    fi
+
+    if [[ -d "$(dirname "${GRUB_ROLLBACK_CFG}")" ]]; then
+        cat > "${GRUB_ROLLBACK_CFG}" <<EOF
+# Auto-generated by ConureOS featherback v2
+menuentry "ConureOS — Previous Snapshot (${snap_id})" --class conureos {
+    linux /vmlinuz-linux ${opts}
+    initrd /initramfs-linux.img
+}
+EOF
+        echo "featherback: updated GRUB rollback config ${GRUB_ROLLBACK_CFG}"
+    fi
+}
+
+prune_snapshots() {
+    if is_btrfs_ready; then
+        mapfile -t BSNAPS < <(list_btrfs_snaps)
+        if (( ${#BSNAPS[@]} > KEEP_COUNT )); then
+            local remove_n=$(( ${#BSNAPS[@]} - KEEP_COUNT ))
+            for ((i = 0; i < remove_n; i++)); do
+                local victim="${BTRFS_SNAP_DIR}/${BSNAPS[$i]}"
+                if [[ "${DRY_RUN}" -eq 1 ]]; then
+                    echo "[dry-run] btrfs subvolume delete ${victim}"
+                else
+                    btrfs subvolume delete "${victim}" >/dev/null
+                    echo "featherback: pruned Btrfs snapshot ${victim}"
+                fi
+            done
+        fi
+    fi
+
+    if [[ -d "${SNAP_ROOT}" ]]; then
+        mapfile -t MSNAPS < <(list_meta_snaps)
+        if (( ${#MSNAPS[@]} > KEEP_COUNT )); then
+            local remove_m=$(( ${#MSNAPS[@]} - KEEP_COUNT ))
+            for ((i = 0; i < remove_m; i++)); do
+                local mvictim="${SNAP_ROOT}/${MSNAPS[$i]}"
+                if [[ "${DRY_RUN}" -eq 1 ]]; then
+                    echo "[dry-run] rm -rf ${mvictim}"
+                else
+                    rm -rf "${mvictim}"
+                    echo "featherback: pruned metadata snapshot ${mvictim}"
+                fi
+            done
+        fi
+    fi
+}
+
+case "${ACTION}" in
+    status)
+        ROOT_FS="$(detect_root_fs)"
+        LIVE_MODE="no"
+        is_live_cartridge && LIVE_MODE="yes"
+        BTRFS_OK="no"
+        is_btrfs_ready && BTRFS_OK="yes"
+        ENABLED="on"
+        is_unleashed_off && ENABLED="off (via unleash)"
+        BCOUNT="$(list_btrfs_snaps | wc -l | tr -d ' ')"
+        MCOUNT="$(list_meta_snaps | wc -l | tr -d ' ')"
+        LATEST="$(latest_snap_id)"
+        cat <<EOF
+=== ConureOS featherback v2 — Atomic Snapshot Status ===
+Guard State      : ${ENABLED}
+Root Filesystem  : ${ROOT_FS} (live_cartridge=${LIVE_MODE})
+Btrfs Snapshots  : ready=${BTRFS_OK} (${BTRFS_SNAP_DIR}, ${BCOUNT}/${KEEP_COUNT} retained)
+Metadata Backups : ${SNAP_ROOT} (${MCOUNT}/${KEEP_COUNT} retained)
+Latest Snapshot  : ${LATEST:-none}
+Fallback Entry   : ${BOOT_ENTRIES_DIR}/conureos-previous.conf
+EOF
+        ;;
+    pre-upgrade)
+        if is_unleashed_off; then
+            echo "featherback: bypassed via unleash override."
+            exit 0
+        fi
+        if is_live_cartridge; then
+            echo "featherback: Live Cartridge detected; skipping Btrfs snapshot cleanly."
+            exit 0
+        fi
+        if ! check_degraded_units; then
+            echo "featherback: resolve failed units before upgrading, or run: sudo unleash temp-off featherback 15" >&2
+            exit 4
+        fi
+        TS="$(date -u '+%Y%m%dT%H%M%SZ')"
+        DEST="${SNAP_ROOT}/${TS}"
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+            echo "[dry-run] metadata snapshot -> ${DEST}"
+            if is_btrfs_ready; then
+                echo "[dry-run] btrfs subvolume snapshot -r / ${BTRFS_SNAP_DIR}/${TS}"
+            else
+                echo "[dry-run] non-Btrfs root ($(detect_root_fs)); skipping Btrfs subvolume snapshot"
+            fi
+            exit 0
+        fi
+
+        mkdir -p "${DEST}"
+        uname -r > "${DEST}/kernel.release"
+        [[ -d /etc/conureos ]] && cp -a /etc/conureos "${DEST}/etc-conureos"
+        if command -v pacman >/dev/null 2>&1; then
+            pacman -Qqe | sort > "${DEST}/packages.explicit" || true
+            pacman -Qq | sort > "${DEST}/packages.all" || true
+        fi
+        [[ -f /etc/fstab ]] && cp -a /etc/fstab "${DEST}/fstab"
+        if [[ -d "${NEST_DIR}/config" ]]; then
+            mkdir -p "${NEST_DIR}/config/featherback"
+            cp -a "${DEST}/kernel.release" "${NEST_DIR}/config/featherback/${TS}.kernel" 2>/dev/null || true
+        fi
+
+        if is_btrfs_ready; then
+            btrfs subvolume snapshot -r / "${BTRFS_SNAP_DIR}/${TS}" >/dev/null
+            echo "featherback: created read-only Btrfs snapshot ${BTRFS_SNAP_DIR}/${TS}"
+            write_fallback_boot_entry "${TS}"
+        else
+            echo "featherback: root is $(detect_root_fs) (non-Btrfs); saved metadata snapshot ${DEST}"
+        fi
+        prune_snapshots
+        ;;
+    post-upgrade)
+        if is_unleashed_off || is_live_cartridge; then
+            exit 0
+        fi
+        if is_btrfs_ready; then
+            write_fallback_boot_entry
+            prune_snapshots
+        fi
+        ;;
+    post-check)
+        if check_degraded_units; then
+            echo "featherback: system healthy (zero failed systemd units)."
+        else
+            exit 1
+        fi
+        ;;
+    list)
+        echo "=== Btrfs Read-Only Snapshots (${BTRFS_SNAP_DIR}) ==="
+        BS="$(list_btrfs_snaps)"
+        if [[ -n "${BS}" ]]; then
+            printf '%s\n' "${BS}" | sort -r
+        else
+            echo "  (none)"
+        fi
+        echo "=== Metadata Snapshots (${SNAP_ROOT}) ==="
+        MS="$(list_meta_snaps)"
+        if [[ -n "${MS}" ]]; then
+            printf '%s\n' "${MS}" | sort -r
+        else
+            echo "  (none)"
+        fi
+        ;;
+    gen-boot-entry)
+        if is_btrfs_ready || [[ "${DRY_RUN}" -eq 1 ]]; then
+            write_fallback_boot_entry "${TARGET_SNAP}"
+        else
+            echo "featherback: skipping boot entry generation on non-Btrfs root ($(detect_root_fs))."
+        fi
+        ;;
+    rollback)
+        PICK="${TARGET_SNAP:-$(latest_snap_id)}"
+        if [[ -z "${PICK}" ]]; then
+            if [[ "${DRY_RUN}" -eq 1 ]]; then
+                echo "[dry-run] No snapshots currently exist on $(detect_root_fs) root."
+                echo "[dry-run] On an installed Btrfs ConureRoot, 'featherback rollback' selects the latest @snapshots/<id>"
+                echo "[dry-run] and switches systemd-boot default to conureos-previous.conf (ConureNest/ stays untouched)."
+                exit 0
+            fi
+            echo "ERROR: No snapshots available for rollback." >&2
+            exit 1
+        fi
+
+        if ! is_btrfs_ready && [[ "${DRY_RUN}" -eq 0 ]]; then
+            echo "ERROR: Atomic Btrfs rollback requires a Btrfs ConureRoot (detected: $(detect_root_fs))." >&2
+            echo "       Inspect metadata snapshots with: featherback rollback-info" >&2
+            exit 2
+        fi
+
+        if [[ "${SWAP_SUBVOL}" -eq 1 ]]; then
+            if [[ "${DRY_RUN}" -eq 1 ]]; then
+                echo "[dry-run] Mount ConureRoot top-level (subvolid=5) to /run/conure-btrfs-top"
+                echo "[dry-run] mv @ -> @.old-${PICK}"
+                echo "[dry-run] btrfs subvolume snapshot @snapshots/${PICK} @"
+                echo "[dry-run] Note: ConureNest/ (/mnt/nest) is completely untouched."
+                exit 0
+            fi
+            if [[ "${EUID}" -ne 0 ]]; then
+                echo "ERROR: rollback --swap-subvol requires root privileges." >&2
+                exit 2
+            fi
+            TOP_MNT="/run/conure-btrfs-top"
+            ROOT_DEV="$(findmnt -n -o SOURCE / | sed 's/\[.*\]$//')"
+            mkdir -p "${TOP_MNT}"
+            mount -o subvolid=5 "${ROOT_DEV}" "${TOP_MNT}"
+            trap 'umount "${TOP_MNT}" 2>/dev/null || true' EXIT
+            if [[ ! -d "${TOP_MNT}/@snapshots/${PICK}" ]]; then
+                echo "ERROR: snapshot @snapshots/${PICK} not found on ${ROOT_DEV}." >&2
+                exit 1
+            fi
+            OLD_NAME="@.old-$(date -u '+%Y%m%dT%H%M%SZ')"
+            mv "${TOP_MNT}/@" "${TOP_MNT}/${OLD_NAME}"
+            btrfs subvolume snapshot "${TOP_MNT}/@snapshots/${PICK}" "${TOP_MNT}/@"
+            echo "featherback: atomic rollback prepared (${OLD_NAME} saved; @ now points to ${PICK})."
+            echo "             ConureNest/ (/mnt/nest) was NOT modified. Reboot to activate."
+        else
+            write_fallback_boot_entry "${PICK}"
+            if [[ "${DRY_RUN}" -eq 1 ]]; then
+                echo "[dry-run] bootctl set-default conureos-previous.conf"
+                echo "[dry-run] ConureNest/ (/mnt/nest) stays untouched on rollback."
+            elif command -v bootctl >/dev/null 2>&1; then
+                bootctl set-default conureos-previous.conf
+                echo "featherback: next boot defaulted to ConureOS — Previous Snapshot (${PICK})."
+            else
+                echo "featherback: fallback entry ready; select 'ConureOS — Previous Snapshot (${PICK})' at boot."
+            fi
+        fi
+        ;;
+    rollback-info)
+        LATEST="$(latest_snap_id)"
+        if [[ -z "${LATEST}" ]]; then
+            echo "featherback: no snapshots available."
+            exit 0
+        fi
+        echo "Latest snapshot: ${LATEST}"
+        [[ -d "${BTRFS_SNAP_DIR}/${LATEST}" ]] && echo "Btrfs path: ${BTRFS_SNAP_DIR}/${LATEST}"
+        if [[ -d "${SNAP_ROOT}/${LATEST}" ]]; then
+            ls -la "${SNAP_ROOT}/${LATEST}"
+        fi
+        ;;
+    prune)
+        prune_snapshots
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        echo "ERROR: Unknown action '${ACTION}'." >&2
+        usage >&2
+        exit 1
+        ;;
+esac

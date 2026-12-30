@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS beakcheck — Weekly staged-only fwupd LVFS metadata check
+# Strictly READ-ONLY regarding firmware flashes: NEVER runs fwupdmgr update unattended.
+# Honors unleash override: unleash off beakcheck
+
+LOG_FILE="${BEAKCHECK_LOG:-/var/log/conureos/beakcheck.log}"
+STATE_JSON="${BEAKCHECK_JSON:-/run/conure-beakcheck.json}"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: beakcheck [--dry-run] [-h|--help]
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if command -v unleash >/dev/null 2>&1; then
+    if ! unleash is-enabled beakcheck >/dev/null 2>&1; then
+        echo "beakcheck: disabled via unleash override."
+        exit 0
+    fi
+fi
+
+TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] fwupdmgr refresh --force && fwupdmgr get-updates --json (staged-only, zero unattended flash)"
+    exit 0
+fi
+
+if ! command -v fwupdmgr >/dev/null 2>&1; then
+    echo "${TS} beakcheck: fwupdmgr not installed; skipping metadata check." | tee -a "${LOG_FILE}" 2>/dev/null || true
+    jq -n --arg ts "${TS}" '{timestamp:$ts, status:"fwupdmgr_missing", staged_only:true, updates_count:0}' > "${STATE_JSON}" 2>/dev/null || true
+    exit 0
+fi
+
+REFRESH_OK="yes"
+fwupdmgr refresh --force >/dev/null 2>&1 || REFRESH_OK="no"
+UPDATES_JSON="$(fwupdmgr get-updates --json 2>/dev/null || echo '{"Devices":[]}')"
+UPDATE_COUNT="$(printf '%s' "${UPDATES_JSON}" | jq '[.Devices[]?.Releases[]?] | length' 2>/dev/null || echo 0)"
+
+printf '%s beakcheck: refresh=%s staged_updates=%s (no unattended flash)\n' \
+    "${TS}" "${REFRESH_OK}" "${UPDATE_COUNT}" >> "${LOG_FILE}" 2>/dev/null || true
+
+jq -n \
+    --arg ts "${TS}" \
+    --arg refresh "${REFRESH_OK}" \
+    --argjson count "${UPDATE_COUNT}" \
+    '{timestamp:$ts, status:"ok", refresh_ok:($refresh == "yes"), staged_only:true, updates_count:$count}' \
+    > "${STATE_JSON}" 2>/dev/null || true
+
+if (( UPDATE_COUNT > 0 )) && command -v chirp >/dev/null 2>&1; then
+    chirp send "ConureOS beakcheck" "${UPDATE_COUNT} firmware update(s) staged for manual review" || true
+fi
+
+echo "beakcheck: ${UPDATE_COUNT} firmware update(s) available (staged only; run 'fwupdmgr update' manually)."

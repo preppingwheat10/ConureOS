@@ -1,0 +1,111 @@
+# ConureOS v0.1 "Plume" — Lean daily-driver x86_64 package list
+# Target: < 1 GB idle RAM, zero Electron/DE bloat, full hardware support.
+# NOTE: Arch's Wayland kiosk package named "cage" is intentionally omitted to
+#       prevent binary collision with ConureOS Canopy launcher /usr/local/bin/cage.
+
+# Core base & archiso runtime
+base
+linux
+linux-headers
+linux-firmware
+amd-ucode
+intel-ucode
+mkinitcpio
+mkinitcpio-archiso
+systemd
+systemd-sysvcompat
+dbus
+polkit
+sudo
+openssh
+arch-install-scripts
+pacman-contrib
+
+# Storage, filesystems, encryption (eggshell), & FlightDrive tooling
+btrfs-progs
+cryptsetup
+dosfstools
+e2fsprogs
+efibootmgr
+exfatprogs
+fuse3
+gptfdisk
+lsscsi
+nvme-cli
+parted
+sbctl
+squashfs-tools
+util-linux
+zram-generator
+
+# Networking (NetworkManager + iwd backend)
+networkmanager
+iwd
+wpa_supplicant
+iproute2
+iputils
+dnsmasq
+nftables
+openresolv
+wireless-regdb
+
+# Audio (PipeWire)
+pipewire
+pipewire-alsa
+pipewire-pulse
+wireplumber
+alsa-utils
+
+# Graphics & Vulkan (Mesa daily-driver stack)
+mesa
+lib32-mesa
+vulkan-icd-loader
+vulkan-intel
+vulkan-radeon
+intel-media-driver
+libva-mesa-driver
+
+# Wayland zero-animation desktop (Sway + foot + waybar + wofi) & Plymouth splash
+plymouth
+sway
+swaybg
+swayidle
+swaylock
+foot
+waybar
+wofi
+fuzzel
+wl-clipboard
+grim
+slurp
+brightnessctl
+playerctl
+seatd
+xdg-desktop-portal
+xdg-desktop-portal-wlr
+xdg-user-dirs
+ttf-jetbrains-mono
+ttf-dejavu
+noto-fonts
+
+# Canopy runtime & app persistence support
+flatpak
+bubblewrap
+lxc
+libnotify
+jq
+tar
+zstd
+curl
+git
+rsync
+fwupd
+usbutils
+pciutils
+lm_sensors
+htop
+nano
+vim
+less
+which
+bash-completion

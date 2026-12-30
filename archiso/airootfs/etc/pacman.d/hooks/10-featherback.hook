@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Running ConureOS featherback v2 pre-upgrade atomic snapshot & unit guard...
+When = PreTransaction
+Exec = /usr/local/bin/featherback pre-upgrade
+AbortOnFail

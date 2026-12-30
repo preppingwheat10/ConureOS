@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ConureOS cage — Canopy application isolation & ephemeral sandbox launcher
+# Supports:
+#   - --temp [--offline] <binary|AppImage|file> : Qubes-style disposable tmpfs $HOME sandbox
+#   - payload (.AppImage / portable bin)
+#   - bottle (Wine + ntsync)
+#   - waydroid (Android container)
+#   - darling (on-demand macOS layer)
+# Never permanently blocks user apps: pass --direct to bypass bwrap sandbox.
+
+NEST_DIR="${CONURE_NEST_DIR:-/mnt/nest}"
+DIRECT=0
+DRY_RUN=0
+TEMP_SANDBOX=0
+OFFLINE=0
+
+usage() {
+    cat <<'EOF'
+Usage:
+  cage --temp [--offline] [--dry-run] <binary|AppImage|file> [-- args...]
+  cage [OPTIONS] <payload|bottle|waydroid|darling> [target] [-- args...]
+
+Options:
+  --temp        Launch inside a disposable tmpfs $HOME sandbox (zero access to /mnt/nest)
+  --offline     Block all network access inside the sandbox (bwrap --unshare-net)
+  --direct      Launch payload without bubblewrap sandboxing
+  --dry-run     Print launch command without executing
+  -h, --help    Show this help text
+
+Examples:
+  cage --temp --offline ./untrusted.AppImage
+  cage payload /mnt/nest/apps/payloads/app.AppImage
+  cage bottle default notepad.exe
+  cage waydroid show-full-ui
+  cage darling shell
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --temp)
+            TEMP_SANDBOX=1
+            shift
+            ;;
+        --offline)
+            OFFLINE=1
+            shift
+            ;;
+        --direct)
+            DIRECT=1
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+exec_or_print() {
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        printf '[dry-run]'
+        printf ' %q' "$@"
+        printf '\n'
+    else
+        exec "$@"
+    fi
+}
+
+if [[ "${TEMP_SANDBOX}" -eq 1 ]]; then
+    TARGET="${1:-}"
+    if [[ -z "${TARGET}" ]]; then
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+            TARGET="/tmp/example.AppImage"
+        else
+            echo "ERROR: cage --temp requires <binary|AppImage|file>." >&2
+            exit 1
+        fi
+    else
+        shift
+    fi
+    if [[ "${DRY_RUN}" -eq 0 && ! -e "${TARGET}" ]]; then
+        echo "ERROR: target '${TARGET}' not found." >&2
+        exit 1
+    fi
+    if [[ "${DRY_RUN}" -eq 0 ]] && ! command -v bwrap >/dev/null 2>&1; then
+        echo "ERROR: bubblewrap (bwrap) is required for cage --temp." >&2
+        exit 2
+    fi
+
+    BWRAP_ARGS=(
+        bwrap
+        --ro-bind /usr /usr
+        --symlink usr/lib /lib
+        --symlink usr/lib /lib64
+        --symlink usr/bin /bin
+        --symlink usr/sbin /sbin
+        --proc /proc
+        --dev /dev
+        --tmpfs /tmp
+        --tmpfs /home/tempuser
+        --setenv HOME /home/tempuser
+        --ro-bind /etc /etc
+        --ro-bind "${TARGET}" /tmp/conure-temp-target
+        --unshare-pid
+        --die-with-parent
+    )
+    if [[ "${OFFLINE}" -eq 1 ]]; then
+        BWRAP_ARGS+=(--unshare-net)
+    else
+        BWRAP_ARGS+=(--share-net)
+    fi
+    # Zero access to /mnt/nest/home or /mnt/nest/projects (not bound at all)
+    BWRAP_ARGS+=(/tmp/conure-temp-target "$@")
+    exec_or_print "${BWRAP_ARGS[@]}"
+    exit 0
+fi
+
+KIND="${1:-}"
+if [[ -z "${KIND}" ]]; then
+    usage >&2
+    exit 1
+fi
+shift
+
+case "${KIND}" in
+    payload)
+        TARGET="${1:-}"
+        if [[ -z "${TARGET}" ]]; then
+            echo "ERROR: Missing payload path." >&2
+            exit 1
+        fi
+        shift
+        if [[ ! -x "${TARGET}" && "${DRY_RUN}" -eq 0 ]]; then
+            echo "ERROR: Payload '${TARGET}' is missing or not executable." >&2
+            exit 1
+        fi
+        if [[ "${DIRECT}" -eq 0 ]] && command -v bwrap >/dev/null 2>&1; then
+            NET_FLAG="--share-net"
+            [[ "${OFFLINE}" -eq 1 ]] && NET_FLAG="--unshare-net"
+            exec_or_print bwrap \
+                --ro-bind /usr /usr \
+                --symlink usr/lib /lib \
+                --symlink usr/lib /lib64 \
+                --symlink usr/bin /bin \
+                --symlink usr/sbin /sbin \
+                --proc /proc \
+                --dev /dev \
+                --tmpfs /tmp \
+                --ro-bind /etc /etc \
+                --bind "${NEST_DIR}/home" "${HOME}" \
+                --ro-bind "${TARGET}" /tmp/conure-payload \
+                --setenv FLATPAK_USER_DIR "${NEST_DIR}/apps/flatpak" \
+                "${NET_FLAG}" \
+                /tmp/conure-payload "$@"
+        else
+            exec_or_print "${TARGET}" "$@"
+        fi
+        ;;
+    bottle)
+        BOTTLE_NAME="${1:-default}"
+        shift || true
+        PREFIX="${NEST_DIR}/canopy/bottles/${BOTTLE_NAME}"
+        if [[ "${DRY_RUN}" -eq 0 && ! -d "${PREFIX}" ]]; then
+            echo "ERROR: Bottle '${BOTTLE_NAME}' not found at ${PREFIX}. Create it via: beak-sync bottle init ${BOTTLE_NAME}" >&2
+            exit 1
+        fi
+        if ! command -v wine >/dev/null 2>&1 && [[ "${DRY_RUN}" -eq 0 ]]; then
+            echo "ERROR: wine not installed. Install wine or sync runtime via beak-sync." >&2
+            exit 2
+        fi
+        export WINEPREFIX="${PREFIX}"
+        export WINENTSYNC=1
+        export WINEESYNC=1
+        export WINEFSYNC=1
+        exec_or_print wine "$@"
+        ;;
+    waydroid)
+        if [[ ! -d /sys/module/binder_linux && "${DRY_RUN}" -eq 0 ]]; then
+            echo "WARN: binder_linux module not loaded; run: sudo modprobe binder_linux" >&2
+        fi
+        if ! command -v waydroid >/dev/null 2>&1 && [[ "${DRY_RUN}" -eq 0 ]]; then
+            echo "ERROR: waydroid not installed. Run: beak-sync waydroid status" >&2
+            exit 2
+        fi
+        exec_or_print waydroid "$@"
+        ;;
+    darling)
+        DARLING_DIR="${NEST_DIR}/canopy/darling"
+        if [[ "${DRY_RUN}" -eq 0 && ! -d "${DARLING_DIR}" ]]; then
+            mkdir -p "${DARLING_DIR}"
+        fi
+        if ! command -v darling >/dev/null 2>&1 && [[ "${DRY_RUN}" -eq 0 ]]; then
+            echo "ERROR: darling runtime not installed yet. Manage via: beak-sync darling status" >&2
+            exit 2
+        fi
+        export DPREFIX="${DARLING_DIR}/prefix"
+        exec_or_print darling "$@"
+        ;;
+    *)
+        echo "ERROR: Unknown Canopy target '${KIND}'. Expected payload, bottle, waydroid, or darling." >&2
+        exit 1
+        ;;
+esac

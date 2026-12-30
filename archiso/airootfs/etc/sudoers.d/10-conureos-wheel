@@ -1,0 +1,2 @@
+# Allow members of group wheel to execute administrative commands via sudo
+%wheel ALL=(ALL:ALL) ALL

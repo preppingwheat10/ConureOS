@@ -1,0 +1,19 @@
+# Build artifacts
+out/*.iso
+out/*.sha256
+work/
+rust-userland/target/
+archiso/airootfs/usr/local/bin/nestkeeper
+archiso/airootfs/usr/local/bin/plumage
+archiso/airootfs/usr/local/bin/molt
+archiso/airootfs/usr/local/bin/wingspan
+archiso/airootfs/usr/local/bin/roost
+archiso/airootfs/usr/local/bin/chirp
+archiso/airootfs/usr/local/bin/roost-gui
+
+# Runtime & editor scratch
+__pycache__/
+*.pyc
+*.log
+*.swp
+.DS_Store

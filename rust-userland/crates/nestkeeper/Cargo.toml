@@ -1,0 +1,10 @@
+[package]
+name = "nestkeeper"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "ConureNest discovery, layout initializer, ringband verifier, and runtime state writer"
+
+[dependencies]
+conure-hal = { path = "../conure-hal" }

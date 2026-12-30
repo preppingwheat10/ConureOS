@@ -1,0 +1,8 @@
+[Unit]
+Description=ConureOS featherback v2 Post-Upgrade Health & Fallback Entry Check
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/featherback post-upgrade
+ExecStart=/usr/local/bin/featherback post-check

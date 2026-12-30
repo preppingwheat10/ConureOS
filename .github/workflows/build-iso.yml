@@ -1,0 +1,69 @@
+name: Build ConureOS ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target architecture"
+        required: false
+        default: "x86_64"
+        type: choice
+        options:
+          - x86_64
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-iso:
+    name: Build ConureOS v0.1.5 Plume (archiso)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Initialize Arch Linux keyring & install build dependencies
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm archiso rust cargo base-devel squashfs-tools libisoburn jq zstd nftables git make
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify repository integrity & branding budget
+        run: make check
+
+      - name: Build Rust userland workspace (release, stripped, LTO)
+        run: make build-rust
+
+      - name: Build ConureOS ISO with mkarchiso
+        run: make build-iso
+
+      - name: Verify SHA-256 checksum & ISO metadata
+        run: make verify-iso
+
+      - name: Upload ISO & checksum artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConureOS-0.1-Plume-x86_64-iso
+          path: |
+            out/ConureOS-0.1-Plume-x86_64.iso
+            out/ConureOS-0.1-Plume-x86_64.iso.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            out/ConureOS-0.1-Plume-x86_64.iso
+            out/ConureOS-0.1-Plume-x86_64.iso.sha256

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/conure-hal",
+    "crates/nestkeeper",
+    "crates/plumage",
+    "crates/molt",
+    "crates/wingspan",
+    "crates/roost",
+    "crates/chirp",
+    "crates/nest-sync",
+    "crates/roost-gui",
+]
+
+[workspace.package]
+version = "0.1.5"
+edition = "2021"
+authors = ["ConureOS Project"]
+license = "GPL-3.0-only"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
