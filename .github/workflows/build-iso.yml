@@ -35,7 +35,7 @@ jobs:
           pacman -Syu --noconfirm --needed archiso rust cargo base-devel squashfs-tools libisoburn jq zstd nftables git make fontconfig pkgconf wayland
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Verify repository integrity & branding budget
         run: make check
