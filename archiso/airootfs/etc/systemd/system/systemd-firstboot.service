@@ -1,0 +1,11 @@
+[Unit]
+Description=Disabled firstboot for ConureOS live ISO
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
