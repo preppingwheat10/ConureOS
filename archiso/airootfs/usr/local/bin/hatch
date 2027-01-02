@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 set -euo pipefail
 
-# ConureOS hatch — Disk installer supporting:
+# ConureOS hatch â€” Disk installer supporting:
 #   - partition : Co-install into user-specified root/ESP/ConureNest partitions
 #   - wipe      : Wipe entire target disk (GPT: ESP + ConureRoot + ConureNest)
 # Default root FS: atomic Btrfs (@, @snapshots, @var_log). Fallback: --fs ext4.
@@ -135,8 +135,10 @@ if [[ "${FROM_CMDLINE}" -eq 1 ]]; then
 fi
 
 if [[ -z "${MODE}" ]]; then
-    echo "=== ConureOS v0.1 \"Plume\" — Hatch Installer ==="
+    echo "=== ConureOS v0.1 \"Plume\" â€” Hatch Installer ==="
+    echo "[hatch] enumerating block devices on tty=$(tty 2>/dev/null || echo unknown)"
     lsblk -d -o NAME,SIZE,TRAN,MODEL,RM
+    echo "[hatch] enumeration complete; waiting for mode input"
     read -r -p "Select install mode [partition/wipe]: " MODE
 fi
 
@@ -178,7 +180,9 @@ setup_luks_if_enabled() {
 
 if [[ "${MODE}" == "wipe" ]]; then
     if [[ -z "${DISK}" ]]; then
-        lsblk -d -o NAME,SIZE,TRAN,MODEL,RM
+        echo "[hatch] enumerating block devices on tty=$(tty 2>/dev/null || echo unknown)"
+    lsblk -d -o NAME,SIZE,TRAN,MODEL,RM
+    echo "[hatch] enumeration complete; waiting for mode input"
         read -r -p "Enter target WHOLE disk to WIPE (e.g. /dev/nvme0n1): " DISK
     fi
     if [[ "${DRY_RUN}" -eq 0 && ! -b "${DISK}" ]]; then
@@ -328,6 +332,7 @@ EOF
     if ! arch-chroot "${TARGET_MNT}" id "${USERNAME_TARGET}" >/dev/null 2>&1; then
         arch-chroot "${TARGET_MNT}" useradd -m -G wheel,video,audio,input,seat "${USERNAME_TARGET}"
     fi
+    if [[ -n "${HATCH_ROOT_PASS:-}" ]]; then echo "root:${HATCH_ROOT_PASS}" | arch-chroot "${TARGET_MNT}" chpasswd; fi
     echo "==> ConureOS v0.1.5 Plume installed successfully. Set password for '${USERNAME_TARGET}':"
     arch-chroot "${TARGET_MNT}" passwd "${USERNAME_TARGET}"
     umount -R "${TARGET_MNT}"
